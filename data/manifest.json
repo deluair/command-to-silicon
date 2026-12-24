@@ -1,0 +1,94 @@
+{
+  "source": "IMF PortWatch Daily Chokepoint Transits (via TradeWeave canonical staging)",
+  "files": [
+    {
+      "file": "data/portwatch_80k.bin",
+      "rows": 80332,
+      "cols": 6,
+      "sha256": "fd4552d61c7f5809bec69faa4499116376e994708a884fa62616cd4be0622cfe",
+      "reference_ols": {
+        "beta": [
+          0.20830559896509712,
+          0.003207317549074266,
+          0.05528241939348752,
+          -0.04521004619845991,
+          0.03819386021224376,
+          0.05216984581428481
+        ],
+        "r2": 0.865978389864546,
+        "rmse": 0.7706895280059756,
+        "rss": 47714.18338597379,
+        "tss": 356018.5804196029
+      }
+    },
+    {
+      "file": "data/maritime_chokepoint_matrix.bin",
+      "rows": 28,
+      "cols": 40,
+      "chokepoints": [
+        "Bab el-Mandeb Strait",
+        "Balabac Strait",
+        "Bering Strait",
+        "Bohai Strait",
+        "Bosporus Strait",
+        "Cape of Good Hope",
+        "Dover Strait",
+        "Gibraltar Strait",
+        "Kerch Strait",
+        "Korea Strait",
+        "Lombok Strait",
+        "Luzon Strait",
+        "Magellan Strait",
+        "Makassar Strait",
+        "Malacca Strait",
+        "Mindoro Strait",
+        "Mona Passage",
+        "Ombai Strait",
+        "Oresund Strait",
+        "Panama Canal",
+        "Strait of Hormuz",
+        "Suez Canal",
+        "Sunda Strait",
+        "Taiwan Strait",
+        "Torres Strait",
+        "Tsugaru Strait",
+        "Windward Passage",
+        "Yucatan Channel"
+      ],
+      "sha256": "ba893bf47c341d961dd0ed5805cf362064926c617955c1f106e87ced4c955fc9",
+      "reference_eci": {
+        "active_rca_cells": 495,
+        "eci_values": [
+          0.828246536290449,
+          -0.9995818767803297,
+          0.45460133039591594,
+          -1.8166561464338564,
+          0.32918057131223394,
+          -0.33267951739822116,
+          0.7660228367885391,
+          0.7660228367885391,
+          0.7705669870565438,
+          0.7866361668380735,
+          -1.8166561464338564,
+          -0.5756629838107521,
+          -0.044340077840966864,
+          -1.8166561464338564,
+          0.7382678683046935,
+          -1.8166561464338564,
+          0.7085591696553513,
+          -1.7980816715571315,
+          0.7247458279294186,
+          0.7779947686235339,
+          0.6943350365839277,
+          0.8085585402231299,
+          -1.0464869351845671,
+          0.7103070457260656,
+          -0.12603145751957032,
+          0.8021372410348317,
+          0.7995870561139349,
+          0.7237192861617816
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,254 @@
+{
+  "hardware": {
+    "cpu": "Apple M5",
+    "arch": "arm64",
+    "macos": "27.3.1"
+  },
+  "footprints": {
+    "raw_arm64_ols_bytes": 16632,
+    "raw_arm64_eci_bytes": 16632,
+    "raw_arm64_var_bytes": 16632,
+    "c_o3_ols_bytes": 33912,
+    "c_o3_eci_bytes": 33944,
+    "c_o3_var_bytes": 50280,
+    "python_scientific_venv_mb": 155.48
+  },
+  "workloads": {
+    "ols_80k": {
+      "rows": 80332,
+      "results": {
+        "raw_arm64": {
+          "median_ms": 4.835,
+          "min_ms": 3.705,
+          "max_ms": 9.96,
+          "peak_rss_mb": 5.66,
+          "runs": 11,
+          "max_abs_err": 4.5092573381852463e-10
+        },
+        "c_o3": {
+          "median_ms": 4.334,
+          "min_ms": 4.08,
+          "max_ms": 5.093,
+          "peak_rss_mb": 5.72,
+          "runs": 11,
+          "max_abs_err": 4.5879966492634594e-14
+        },
+        "python_numpy": {
+          "median_ms": 47.597,
+          "min_ms": 47.063,
+          "max_ms": 56.023,
+          "peak_rss_mb": 38.53,
+          "runs": 7,
+          "max_abs_err": 4.5879966492634594e-14
+        },
+        "python_pandas_scipy": {
+          "median_ms": 407.433,
+          "min_ms": 401.6,
+          "max_ms": 414.979,
+          "peak_rss_mb": 140.08,
+          "runs": 5,
+          "max_abs_err": 4.488076577047195e-14
+        },
+        "pure_python": {
+          "median_ms": 119.597,
+          "min_ms": 118.68,
+          "max_ms": 120.461,
+          "peak_rss_mb": 45.53,
+          "runs": 5,
+          "max_abs_err": 6.286637876939949e-14
+        }
+      }
+    },
+    "ols_1m": {
+      "rows": 963984,
+      "results": {
+        "raw_arm64": {
+          "median_ms": 9.261,
+          "min_ms": 8.91,
+          "max_ms": 9.536,
+          "peak_rss_mb": 52.84,
+          "runs": 9,
+          "max_abs_err": 4.5092573381852463e-10
+        },
+        "c_o3": {
+          "median_ms": 15.046,
+          "min_ms": 14.721,
+          "max_ms": 15.547,
+          "peak_rss_mb": 52.91,
+          "runs": 9,
+          "max_abs_err": 4.488076577047195e-14
+        },
+        "python_numpy": {
+          "median_ms": 65.225,
+          "min_ms": 65.053,
+          "max_ms": 66.156,
+          "peak_rss_mb": 153.03,
+          "runs": 5,
+          "max_abs_err": 4.388156504830931e-14
+        },
+        "python_pandas_scipy": {
+          "median_ms": 429.108,
+          "min_ms": 429.022,
+          "max_ms": 434.135,
+          "peak_rss_mb": 304.08,
+          "runs": 3,
+          "max_abs_err": 3.788636071533347e-14
+        },
+        "pure_python": {
+          "median_ms": 1299.523,
+          "min_ms": 1297.906,
+          "max_ms": 1304.739,
+          "peak_rss_mb": 376.52,
+          "runs": 3,
+          "max_abs_err": 1.1488032747308807e-13
+        }
+      }
+    },
+    "eci_chokepoints": {
+      "shape": [
+        28,
+        40
+      ],
+      "results": {
+        "raw_arm64": {
+          "median_ms": 3.106,
+          "min_ms": 2.95,
+          "max_ms": 3.554,
+          "peak_rss_mb": 1.39,
+          "runs": 11,
+          "max_abs_err": 4.80429696025908e-10,
+          "active_rca": 495
+        },
+        "c_o3": {
+          "median_ms": 3.054,
+          "min_ms": 2.939,
+          "max_ms": 3.398,
+          "peak_rss_mb": 1.45,
+          "runs": 11,
+          "max_abs_err": 8.881784197001252e-16,
+          "active_rca": 495
+        },
+        "python_numpy": {
+          "median_ms": 38.508,
+          "min_ms": 38.083,
+          "max_ms": 38.84,
+          "peak_rss_mb": 28.2,
+          "runs": 7,
+          "max_abs_err": 7.771561172376096e-16,
+          "active_rca": 495
+        },
+        "python_pandas_scipy": {
+          "median_ms": 405.974,
+          "min_ms": 403.366,
+          "max_ms": 411.287,
+          "peak_rss_mb": 126.97,
+          "runs": 5,
+          "max_abs_err": 7.771561172376096e-16,
+          "active_rca": 495
+        },
+        "pure_python": {
+          "median_ms": 15.918,
+          "min_ms": 15.739,
+          "max_ms": 16.248,
+          "peak_rss_mb": 15.5,
+          "runs": 7,
+          "max_abs_err": 6.661338147750939e-16,
+          "active_rca": 495
+        }
+      }
+    },
+    "var_10m": {
+      "paths": 10000000,
+      "analytical_truth": {
+        "mean_st": 108.328706767,
+        "std_st": 27.510897597,
+        "var_99": 41.306251766,
+        "cvar_99": 45.916821541
+      },
+      "results": {
+        "raw_arm64": {
+          "median_ms": 69.831,
+          "min_ms": 69.692,
+          "max_ms": 70.19,
+          "peak_rss_mb": 1.86,
+          "runs": 7,
+          "mean_st": 108.325894793,
+          "var_99": 41.3,
+          "cvar_99": 45.905690038
+        },
+        "c_o3": {
+          "median_ms": 143.587,
+          "min_ms": 143.377,
+          "max_ms": 144.173,
+          "peak_rss_mb": 1.69,
+          "runs": 7,
+          "mean_st": 108.325894793,
+          "var_99": 41.3,
+          "cvar_99": 45.9006914
+        },
+        "python_numpy": {
+          "median_ms": 164.106,
+          "min_ms": 163.596,
+          "max_ms": 182.109,
+          "peak_rss_mb": 125.95,
+          "runs": 5,
+          "mean_st": 108.328282452,
+          "var_99": 41.3,
+          "cvar_99": 45.9188762
+        },
+        "python_pandas_scipy": {
+          "median_ms": 533.322,
+          "min_ms": 532.895,
+          "max_ms": 534.964,
+          "peak_rss_mb": 234.22,
+          "runs": 3,
+          "mean_st": 108.328282452,
+          "var_99": 41.3,
+          "cvar_99": 45.9188762
+        },
+        "pure_python_200k": {
+          "median_ms": 140.827,
+          "min_ms": 138.601,
+          "max_ms": 149.131,
+          "peak_rss_mb": 15.61,
+          "runs": 3,
+          "note": "Measured on 200,000 paths; extrapolated_10m_ms = median_ms * 50",
+          "extrapolated_10m_ms": 7041.4,
+          "mean_st": 108.253883081,
+          "var_99": 41.49,
+          "cvar_99": 45.989495
+        }
+      }
+    }
+  },
+  "speedup_vs_raw_arm64": {
+    "ols_80k": {
+      "raw_arm64": 1.0,
+      "c_o3": 0.9,
+      "python_numpy": 9.84,
+      "python_pandas_scipy": 84.27,
+      "pure_python": 24.74
+    },
+    "ols_1m": {
+      "raw_arm64": 1.0,
+      "c_o3": 1.62,
+      "python_numpy": 7.04,
+      "python_pandas_scipy": 46.33,
+      "pure_python": 140.32
+    },
+    "eci_chokepoints": {
+      "raw_arm64": 1.0,
+      "c_o3": 0.98,
+      "python_numpy": 12.4,
+      "python_pandas_scipy": 130.71,
+      "pure_python": 5.12
+    },
+    "var_10m": {
+      "raw_arm64": 1.0,
+      "c_o3": 2.06,
+      "python_numpy": 2.35,
+      "python_pandas_scipy": 7.64,
+      "pure_python_200k": 100.83
+    }
+  }
+}

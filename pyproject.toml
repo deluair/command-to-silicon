@@ -1,0 +1,29 @@
+[project]
+name = "command-to-silicon"
+version = "0.1.0"
+description = "From Command to Silicon: Zero-dependency raw ARM64 NEON machine code vs modern software stacks on Apple Silicon"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Md Deluair Hossen", email = "dulal1986@gmail.com" }]
+# Core silicon emitter uses Python stdlib ONLY (zero dependencies!).
+dependencies = []
+
+[project.optional-dependencies]
+bench = [
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "scipy>=1.14",
+    "matplotlib>=3.9",
+    "pytest>=8.3",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
