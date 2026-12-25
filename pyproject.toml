@@ -10,11 +10,12 @@ authors = [{ name = "Md Deluair Hossen", email = "deluair@users.noreply.github.c
 dependencies = []
 
 [project.optional-dependencies]
+# Benchmarks and pytest suite only; offline chart plotting (benchmarks/plot_results.py)
+# declares its own PEP 723 matplotlib dependency so pillow is not pinned in uv.lock.
 bench = [
     "numpy>=2.0",
     "pandas>=2.2",
     "scipy>=1.14",
-    "matplotlib>=3.9",
     "pytest>=8.3",
 ]
 

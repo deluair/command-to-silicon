@@ -1,3 +1,10 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#     "matplotlib>=3.9",
+#     "numpy>=2.0",
+# ]
+# ///
 """Generate publication-grade editorial charts from live Apple M5 benchmark results."""
 
 from __future__ import annotations
