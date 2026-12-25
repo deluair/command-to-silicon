@@ -5,7 +5,7 @@ description = "From Command to Silicon: Zero-dependency raw ARM64 NEON machine c
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-authors = [{ name = "Md Deluair Hossen", email = "dulal1986@gmail.com" }]
+authors = [{ name = "Md Deluair Hossen", email = "deluair@users.noreply.github.com" }]
 # Core silicon emitter uses Python stdlib ONLY (zero dependencies!).
 dependencies = []
 

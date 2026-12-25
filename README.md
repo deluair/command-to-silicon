@@ -86,7 +86,7 @@ Verified directly with Apple's native `codesign` and `otool`:
 
 ```text
 $ codesign -dvv build/silicon_ols
-Executable=/Users/.../command-to-silicon/build/silicon_ols
+Executable=/path/to/command-to-silicon/build/silicon_ols
 Identifier=silicon_ols
 Format=Mach-O thin (arm64)
 CodeDirectory v=20400 size=228 flags=0x20002(adhoc,linker-signed) hashes=4+0 location=embedded
