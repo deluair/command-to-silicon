@@ -1,8 +1,15 @@
+#include <fcntl.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+static inline size_t align16(size_t n) {
+    return (n + 15U) & ~(size_t)15U;
+}
 
 int main(int argc, char **argv) {
     if (argc < 2) {
@@ -10,88 +17,133 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    FILE *fp = fopen(argv[1], "rb");
-    if (!fp) {
+    int fd = open(argv[1], O_RDONLY);
+    if (fd < 0) {
         fprintf(stderr, "Failed to open %s\n", argv[1]);
         return 2;
     }
 
-    char magic[8];
+    char hdr[24];
+    if (read(fd, hdr, 24) != 24 || memcmp(hdr, "C2SECI01", 8) != 0) {
+        fprintf(stderr, "Invalid C2SECI01 header\n");
+        close(fd);
+        return 3;
+    }
     uint64_t R = 0;
     uint64_t C = 0;
-    if (fread(magic, 1, 8, fp) != 8 || memcmp(magic, "C2SECI01", 8) != 0 ||
-        fread(&R, sizeof(uint64_t), 1, fp) != 1 ||
-        fread(&C, sizeof(uint64_t), 1, fp) != 1 || R == 0 || C == 0) {
-        fprintf(stderr, "Invalid C2SECI01 header\n");
-        fclose(fp);
+    memcpy(&R, hdr + 8, sizeof(uint64_t));
+    memcpy(&C, hdr + 16, sizeof(uint64_t));
+    if (R == 0 || C == 0) {
+        fprintf(stderr, "Invalid C2SECI01 dimensions\n");
+        close(fd);
         return 3;
     }
 
     size_t rc = (size_t)R * (size_t)C;
     size_t rr = (size_t)R * (size_t)R;
-    double *X = (double *)malloc(rc * sizeof(double));
-    double *M = (double *)calloc(rc, sizeof(double));
-    double *Mt = (double *)calloc(rr, sizeof(double));
-    double *rs = (double *)calloc((size_t)R, sizeof(double));
-    double *cs = (double *)calloc((size_t)C, sizeof(double));
-    double *kc = (double *)calloc((size_t)R, sizeof(double));
-    double *kp = (double *)calloc((size_t)C, sizeof(double));
-    double *v = (double *)malloc((size_t)R * sizeof(double));
-    double *w = (double *)malloc((size_t)R * sizeof(double));
-
-    if (!X || !M || !Mt || !rs || !cs || !kc || !kp || !v || !w) {
-        fprintf(stderr, "Out of memory\n");
-        free(X); free(M); free(Mt); free(rs); free(cs);
-        free(kc); free(kp); free(v); free(w);
-        fclose(fp);
+    size_t map_len = 24 + rc * sizeof(double);
+    void *mapped = mmap(NULL, map_len, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (mapped == MAP_FAILED) {
+        fprintf(stderr, "mmap failed\n");
         return 4;
     }
+    const double *restrict X = (const double *)((const char *)mapped + 24);
 
-    if (fread(X, sizeof(double), rc, fp) != rc) {
-        fprintf(stderr, "Short read\n");
-        free(X); free(M); free(Mt); free(rs); free(cs);
-        free(kc); free(kp); free(v); free(w);
-        fclose(fp);
+    /* Single 16-byte aligned zero-initialized workspace (symmetric with silicon_eci) */
+    size_t off_rs = 0;
+    size_t off_cs = align16(off_rs + R * sizeof(double));
+    size_t off_m = align16(off_cs + C * sizeof(double));
+    size_t off_w = align16(off_m + rc * sizeof(double));
+    size_t off_kc = align16(off_w + rc * sizeof(double));
+    size_t off_kp = align16(off_kc + R * sizeof(double));
+    size_t off_kci = align16(off_kp + C * sizeof(double));
+    size_t off_kpi = align16(off_kci + R * sizeof(double));
+    size_t off_mt = align16(off_kpi + C * sizeof(double));
+    size_t off_v = align16(off_mt + rr * sizeof(double));
+    size_t off_vn = align16(off_v + R * sizeof(double));
+    size_t ws_bytes = align16(off_vn + R * sizeof(double));
+
+    char *ws = (char *)calloc(1, ws_bytes);
+    if (!ws) {
+        fprintf(stderr, "Out of memory\n");
+        munmap(mapped, map_len);
         return 5;
     }
-    fclose(fp);
+
+    double *restrict rs = (double *)(ws + off_rs);
+    double *restrict cs = (double *)(ws + off_cs);
+    double *restrict M = (double *)(ws + off_m);
+    double *restrict W = (double *)(ws + off_w);
+    double *restrict kc = (double *)(ws + off_kc);
+    double *restrict kp = (double *)(ws + off_kp);
+    double *restrict kc_inv = (double *)(ws + off_kci);
+    double *restrict kp_inv = (double *)(ws + off_kpi);
+    double *restrict Mt = (double *)(ws + off_mt);
+    double *restrict v = (double *)(ws + off_v);
+    double *restrict v_next = (double *)(ws + off_vn);
 
     double total = 0.0;
     for (uint64_t i = 0; i < R; ++i) {
+        const double *restrict xrow = X + i * C;
+        double rsum = 0.0;
         for (uint64_t j = 0; j < C; ++j) {
-            double val = X[i * C + j];
-            rs[i] += val;
+            double val = xrow[j];
+            rsum += val;
             cs[j] += val;
-            total += val;
         }
+        rs[i] = rsum;
+        total += rsum;
     }
 
+    /* Division-free Balassa RCA (symmetric with silicon_eci) */
     uint64_t active_rca = 0;
     for (uint64_t i = 0; i < R; ++i) {
+        double rsum = rs[i];
+        if (rsum <= 0.0) continue;
+        const double *restrict xrow = X + i * C;
+        double *restrict mrow = M + i * C;
+        double kci_acc = 0.0;
         for (uint64_t j = 0; j < C; ++j) {
-            if (rs[i] > 0.0 && cs[j] > 0.0 && total > 0.0) {
-                double rca = (X[i * C + j] / rs[i]) / (cs[j] / total);
-                if (rca >= 1.0) {
-                    M[i * C + j] = 1.0;
-                    kc[i] += 1.0;
-                    kp[j] += 1.0;
-                    active_rca++;
-                }
-            }
+            double csum = cs[j];
+            int active = (csum > 0.0) && (xrow[j] * total >= rsum * csum);
+            double bit = active ? 1.0 : 0.0;
+            mrow[j] = bit;
+            active_rca += (uint64_t)active;
+            kci_acc += bit;
+            kp[j] += bit;
+        }
+        kc[i] = kci_acc;
+    }
+
+    for (uint64_t i = 0; i < R; ++i) {
+        kc_inv[i] = (kc[i] > 0.0) ? (1.0 / kc[i]) : 0.0;
+    }
+    for (uint64_t j = 0; j < C; ++j) {
+        kp_inv[j] = (kp[j] > 0.0) ? (1.0 / kp[j]) : 0.0;
+    }
+
+    /* Pre-scale W[i][j] = M[i][j] * kp_inv[j] */
+    for (uint64_t i = 0; i < R; ++i) {
+        const double *restrict mrow = M + i * C;
+        double *restrict wrow = W + i * C;
+        for (uint64_t j = 0; j < C; ++j) {
+            wrow[j] = mrow[j] * kp_inv[j];
         }
     }
 
-    /* M_tilde[i][k] = sum_j (M[i][j] * M[k][j]) / (kc[i] * kp[j]) */
+    /* M_tilde[i][k] = kc_inv[i] * dot(W[i], M[k]) */
     for (uint64_t i = 0; i < R; ++i) {
-        if (kc[i] <= 0.0) continue;
+        double inv_k = kc_inv[i];
+        const double *restrict wrow = W + i * C;
+        double *restrict mtrow = Mt + i * R;
         for (uint64_t k = 0; k < R; ++k) {
+            const double *restrict mrow = M + k * C;
             double acc = 0.0;
             for (uint64_t j = 0; j < C; ++j) {
-                if (kp[j] > 0.0) {
-                    acc += (M[i * C + j] * M[k * C + j]) / (kc[i] * kp[j]);
-                }
+                acc += wrow[j] * mrow[j];
             }
-            Mt[i * R + k] = acc;
+            mtrow[k] = inv_k * acc;
         }
     }
 
@@ -102,32 +154,44 @@ int main(int argc, char **argv) {
         mv += v[i];
     }
     mv /= (double)R;
+    double n0 = 0.0;
     for (uint64_t i = 0; i < R; ++i) {
         v[i] -= mv;
+        n0 += v[i] * v[i];
+    }
+    n0 = sqrt(n0);
+    if (n0 > 0.0) {
+        for (uint64_t i = 0; i < R; ++i) {
+            v[i] /= n0;
+        }
     }
 
     for (int iter = 0; iter < 80; ++iter) {
         double mw = 0.0;
         for (uint64_t i = 0; i < R; ++i) {
+            const double *restrict mtrow = Mt + i * R;
             double acc = 0.0;
             for (uint64_t k = 0; k < R; ++k) {
-                acc += Mt[i * R + k] * v[k];
+                acc += mtrow[k] * v[k];
             }
-            w[i] = acc;
+            v_next[i] = acc;
             mw += acc;
         }
         mw /= (double)R;
         double norm2 = 0.0;
         for (uint64_t i = 0; i < R; ++i) {
-            w[i] -= mw;
-            norm2 += w[i] * w[i];
+            v_next[i] -= mw;
+            norm2 += v_next[i] * v_next[i];
         }
         double norm = sqrt(norm2);
         if (norm > 0.0) {
             for (uint64_t i = 0; i < R; ++i) {
-                v[i] = w[i] / norm;
+                v_next[i] /= norm;
             }
         }
+        double *tmp = v;
+        v = v_next;
+        v_next = tmp;
     }
 
     double mean_e = 0.0;
@@ -150,7 +214,7 @@ int main(int argc, char **argv) {
         printf("ECI_%llu=%.15f\n", (unsigned long long)i, z);
     }
 
-    free(X); free(M); free(Mt); free(rs); free(cs);
-    free(kc); free(kp); free(v); free(w);
+    free(ws);
+    munmap(mapped, map_len);
     return 0;
 }

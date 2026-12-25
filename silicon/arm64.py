@@ -225,6 +225,16 @@ class Arm64Asm:
     def neg(self, rd: int, rm: int) -> None:
         self.sub(rd, XZR, rm)
 
+    def csel(self, rd: int, rn: int, rm: int, cond: str) -> None:
+        """CSEL Xd, Xn, Xm, cond (branchless conditional select)."""
+        cc = COND[cond.lower()]
+        self.emit(0x9A800000 | (_check_reg(rm) << 16) | (cc << 12) | (_check_reg(rn) << 5) | _check_reg(rd))
+
+    def cset(self, rd: int, cond: str) -> None:
+        """CSET Xd, cond (CSINC Xd, XZR, XZR, invert(cond))."""
+        inv_cc = COND[cond.lower()] ^ 1
+        self.emit(0x9A9F07E0 | (inv_cc << 12) | _check_reg(rd))
+
     # ---------------- Memory (Integer, FP64 Scalar, NEON 128-bit Q) ----------------
 
     def ldr(self, rt: int, rn: int, imm_bytes: int = 0) -> None:
@@ -328,6 +338,10 @@ class Arm64Asm:
     def fmov_d(self, dd: int, dn: int) -> None:
         self.emit(0x1E604000 | (_check_reg(dn) << 5) | _check_reg(dd))
 
+    def fmov_d_imm8(self, dd: int, imm8: int) -> None:
+        """FMOV Dd, #imm (8-bit encoded FP64 immediate; e.g. 0x80=-2.0, 0x50=0.25)."""
+        self.emit(0x1E601000 | ((imm8 & 0xFF) << 13) | _check_reg(dd))
+
     def scvtf_d_x(self, dd: int, xn: int) -> None:
         """SCVTF Dd, Xn (signed 64-bit int -> FP64)."""
         self.emit(0x9E620000 | (_check_reg(xn) << 5) | _check_reg(dd))
@@ -343,6 +357,10 @@ class Arm64Asm:
     def fcvtns_x_d(self, xd: int, dn: int) -> None:
         """FCVTNS Xd, Dn (FP64 -> signed 64-bit int, round to nearest)."""
         self.emit(0x9E600000 | (_check_reg(dn) << 5) | _check_reg(xd))
+
+    def fcvtms_x_d(self, xd: int, dn: int) -> None:
+        """FCVTMS Xd, Dn (FP64 -> signed 64-bit int toward -infinity / floor)."""
+        self.emit(0x9E700000 | (_check_reg(dn) << 5) | _check_reg(xd))
 
     def fadd_d(self, dd: int, dn: int, dm: int) -> None:
         self.emit(0x1E602800 | (_check_reg(dm) << 16) | (_check_reg(dn) << 5) | _check_reg(dd))
@@ -393,10 +411,31 @@ class Arm64Asm:
     def fcmp_d_zero(self, dn: int) -> None:
         self.emit(0x1E602008 | (_check_reg(dn) << 5))
 
+    def fccmp_d(self, dn: int, dm: int, nzcv: int, cond: str) -> None:
+        """FCCMP Dn, Dm, #nzcv, cond (conditional FP64 compare)."""
+        cc = COND[cond.lower()]
+        self.emit(
+            0x1E600400 | (_check_reg(dm) << 16) | (cc << 12) | (_check_reg(dn) << 5) | (nzcv & 0xF)
+        )
+
+    def fcsel_d(self, dd: int, dn: int, dm: int, cond: str) -> None:
+        """FCSEL Dd, Dn, Dm, cond (branchless FP64 conditional select)."""
+        cc = COND[cond.lower()]
+        self.emit(0x1E600C00 | (_check_reg(dm) << 16) | (cc << 12) | (_check_reg(dn) << 5) | _check_reg(dd))
+
     # ---------------- NEON 128-bit FP64 SIMD (2x double per vector register) ----------------
 
+    def movi_2d_zero(self, vd: int) -> None:
+        """MOVI Vd.2D, #0 (Apple Silicon zero-latency register-rename zeroing idiom)."""
+        self.emit(0x6F00E400 | _check_reg(vd))
+
+    def mov_v16b(self, vd: int, vn: int) -> None:
+        """MOV Vd.16B, Vn.16B (ORR Vd.16B, Vn.16B, Vn.16B)."""
+        r = _check_reg(vn)
+        self.emit(0x4EA01C00 | (r << 16) | (r << 5) | _check_reg(vd))
+
     def eor_v16b(self, vd: int, vn: int, vm: int) -> None:
-        """EOR Vd.16B, Vn.16B, Vm.16B (zero a 128-bit NEON register with vd==vn==vm)."""
+        """EOR Vd.16B, Vn.16B, Vm.16B (use movi_2d_zero for zeroing on Apple Silicon)."""
         self.emit(0x6E201C00 | (_check_reg(vm) << 16) | (_check_reg(vn) << 5) | _check_reg(vd))
 
     def dup_2d_elem0(self, vd: int, vn: int) -> None:

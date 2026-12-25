@@ -157,75 +157,111 @@ def _emit_io_setup(asm: Arm64Asm) -> None:
 
 
 def _emit_pass1_gram(asm: Arm64Asm) -> None:
-    """Pass 1: Fused NEON 128-bit FP64 SIMD X'X (6x6), X'y (6), and sum_y in registers."""
-    # Zero all 22 vector accumulators v10..v31 plus Kahan compensation d9 for sum_y
-    asm.eor_v16b(9, 9, 9)
-    for reg in range(10, 32):
-        asm.eor_v16b(reg, reg, reg)
+    """Pass 1: Fused NEON 128-bit FP64 SIMD X'X (symmetric upper-tri), X'y, and 2-way Kahan sum_y."""
+    # Zero accumulators via movi.2d #0 (Apple Silicon zero-idiom, no false read dependency)
+    for reg in (9, 10, 11, 12, 13, 14, 15, 17, 18, 20, 21, 24, 27, 28, 29, 30, 31):
+        asm.movi_2d_zero(reg)
 
     asm.mov(9, 24)  # ptr = data_ptr
-    asm.mov(10, 21)  # count = n_rows
+    asm.lsr_imm(10, 21, 1)  # pair_count = n_rows >> 1
+    asm.cbz(10, "_pass1_tail")
 
+    def _emit_row_gram(y_reg: int) -> None:
+        asm.ldr_q(0, 9, 0)  # v0 = [x0, x1]
+        asm.ldr_q(1, 9, 16)  # v1 = [x2, x3]
+        asm.ldr_q(2, 9, 32)  # v2 = [x4, x5]
+        asm.ldr_d(y_reg, 9, 48)  # d{y_reg} = y
+        asm.add_imm(9, 9, 56)  # ptr += 56
+
+        # Symmetric upper-triangle pairs of X'X (12 fmla.2d instead of 18)
+        asm.dup_2d_elem0(4, 0)  # x0
+        asm.fmla_2d(10, 4, 0)  # [00, 01]
+        asm.fmla_2d(11, 4, 1)  # [02, 03]
+        asm.fmla_2d(12, 4, 2)  # [04, 05]
+
+        _dup_2d_elem1(asm, 5, 0)  # x1
+        asm.fmla_2d(13, 5, 0)  # [10, 11]
+        asm.fmla_2d(14, 5, 1)  # [12, 13]
+        asm.fmla_2d(15, 5, 2)  # [14, 15]
+
+        asm.dup_2d_elem0(4, 1)  # x2
+        asm.fmla_2d(17, 4, 1)  # [22, 23]
+        asm.fmla_2d(18, 4, 2)  # [24, 25]
+
+        _dup_2d_elem1(asm, 5, 1)  # x3
+        asm.fmla_2d(20, 5, 1)  # [32, 33]
+        asm.fmla_2d(21, 5, 2)  # [34, 35]
+
+        asm.dup_2d_elem0(4, 2)  # x4
+        asm.fmla_2d(24, 4, 2)  # [44, 45]
+
+        _dup_2d_elem1(asm, 5, 2)  # x5
+        asm.fmla_2d(27, 5, 2)  # [54, 55]
+
+        # X'y (v28..v30)
+        asm.dup_2d_elem0(6, y_reg)
+        asm.fmla_2d(28, 6, 0)
+        asm.fmla_2d(29, 6, 1)
+        asm.fmla_2d(30, 6, 2)
+
+    # 2x unrolled main loop: halves Kahan serial latency via 128-bit NEON 2D Kahan on v31/v9
     asm.label("_pass1_loop")
-    asm.ldr_q(0, 9, 0)  # v0 = [x0, x1]
-    asm.ldr_q(1, 9, 16)  # v1 = [x2, x3]
-    asm.ldr_q(2, 9, 32)  # v2 = [x4, x5]
-    asm.ldr_d(3, 9, 48)  # d3 = y
-    asm.add_imm(9, 9, 56)  # ptr += 56
+    _emit_row_gram(3)  # row even -> y in d3
+    _emit_row_gram(16)  # row odd  -> y in d16
+    asm.ins_d_from_d0(3, 1, 16)  # v3 = [y_even, y_odd]
 
-    # Row 0 (x0 = v0.d[0]) -> v10, v11, v12
-    asm.dup_2d_elem0(4, 0)
-    asm.fmla_2d(10, 4, 0)
-    asm.fmla_2d(11, 4, 1)
-    asm.fmla_2d(12, 4, 2)
-
-    # Row 1 (x1 = v0.d[1]) -> v13, v14, v15
-    _dup_2d_elem1(asm, 5, 0)
-    asm.fmla_2d(13, 5, 0)
-    asm.fmla_2d(14, 5, 1)
-    asm.fmla_2d(15, 5, 2)
-
-    # Row 2 (x2 = v1.d[0]) -> v16, v17, v18
-    asm.dup_2d_elem0(4, 1)
-    asm.fmla_2d(16, 4, 0)
-    asm.fmla_2d(17, 4, 1)
-    asm.fmla_2d(18, 4, 2)
-
-    # Row 3 (x3 = v1.d[1]) -> v19, v20, v21
-    _dup_2d_elem1(asm, 5, 1)
-    asm.fmla_2d(19, 5, 0)
-    asm.fmla_2d(20, 5, 1)
-    asm.fmla_2d(21, 5, 2)
-
-    # Row 4 (x4 = v2.d[0]) -> v22, v23, v24
-    asm.dup_2d_elem0(4, 2)
-    asm.fmla_2d(22, 4, 0)
-    asm.fmla_2d(23, 4, 1)
-    asm.fmla_2d(24, 4, 2)
-
-    # Row 5 (x5 = v2.d[1]) -> v25, v26, v27
-    _dup_2d_elem1(asm, 5, 2)
-    asm.fmla_2d(25, 5, 0)
-    asm.fmla_2d(26, 5, 1)
-    asm.fmla_2d(27, 5, 2)
-
-    # X'y (v28..v30) and Kahan-compensated sum_y (d31, comp d9)
-    asm.dup_2d_elem0(6, 3)
-    asm.fmla_2d(28, 6, 0)
-    asm.fmla_2d(29, 6, 1)
-    asm.fmla_2d(30, 6, 2)
-    asm.fsub_d(7, 3, 9)
-    asm.fadd_d(8, 31, 7)
-    asm.fsub_d(9, 8, 31)
-    asm.fsub_d(9, 9, 7)
-    asm.fmov_d(31, 8)
-
+    asm.fsub_2d(7, 3, 9)  # v7 = v3 - comp
+    asm.fadd_2d(8, 31, 7)  # v8 = sum + v7
+    asm.fsub_2d(9, 8, 31)  # comp = (v8 - sum) - v7
+    asm.fsub_2d(9, 9, 7)
+    asm.mov_v16b(31, 8)
     asm.subs_imm(10, 10, 1)
     asm.b_cond("ne", "_pass1_loop")
 
-    # Store X'X (18 Q-regs), X'y (3 Q-regs), and sum_y (D-reg) to scratchpad
-    for idx in range(18):
-        asm.str_q(10 + idx, 20, OFF_XTX + idx * 16)
+    asm.label("_pass1_tail")
+    asm.faddp_d(31, 31)  # d31 = sum_y_even + sum_y_odd
+    asm.movz(10, 1)
+    asm.and_reg(10, 21, 10)
+    asm.cbz(10, "_pass1_store")
+    _emit_row_gram(3)
+    asm.fadd_d(31, 31, 3)
+
+    asm.label("_pass1_store")
+    # Store upper-triangle Q-registers of X'X into OFF_XTX
+    for q_reg, q_idx in (
+        (10, 0),
+        (11, 1),
+        (12, 2),
+        (13, 3),
+        (14, 4),
+        (15, 5),
+        (17, 7),
+        (18, 8),
+        (20, 10),
+        (21, 11),
+        (24, 14),
+        (27, 17),
+    ):
+        asm.str_q(q_reg, 20, OFF_XTX + q_idx * 16)
+
+    # Mirror strictly lower-triangle entries X'X[r][c] = X'X[c][r]
+    for r, c in (
+        (2, 0),
+        (2, 1),
+        (3, 0),
+        (3, 1),
+        (4, 0),
+        (4, 1),
+        (4, 2),
+        (4, 3),
+        (5, 0),
+        (5, 1),
+        (5, 2),
+        (5, 3),
+    ):
+        asm.ldr_d(0, 20, OFF_XTX + (c * 6 + r) * 8)
+        asm.str_d(0, 20, OFF_XTX + (r * 6 + c) * 8)
+
     for idx in range(3):
         asm.str_q(28 + idx, 20, OFF_XTY + idx * 16)
     asm.str_d(31, 20, OFF_SUMY)
@@ -233,9 +269,13 @@ def _emit_pass1_gram(asm: Arm64Asm) -> None:
     # Populate augmented matrix aug[6][8] (stride 64 B/row): [X'X | X'y]
     for row in range(6):
         row_off = OFF_AUG + row * 64
-        asm.str_q(10 + row * 3, 20, row_off)
-        asm.str_q(11 + row * 3, 20, row_off + 16)
-        asm.str_q(12 + row * 3, 20, row_off + 32)
+        xtx_off = OFF_XTX + row * 48
+        asm.ldr_q(0, 20, xtx_off)
+        asm.ldr_q(1, 20, xtx_off + 16)
+        asm.ldr_q(2, 20, xtx_off + 32)
+        asm.str_q(0, 20, row_off)
+        asm.str_q(1, 20, row_off + 16)
+        asm.str_q(2, 20, row_off + 32)
         asm.ldr_d(0, 20, OFF_XTY + row * 8)
         asm.str_d(0, 20, row_off + 48)
 
@@ -253,28 +293,25 @@ def _emit_gaussian_solve(asm: Arm64Asm) -> None:
     asm.fabs_d(0, 0)  # d0 = best_abs = |aug[k][k]|
 
     asm.add_imm(11, 9, 1)  # x11 = r = k + 1
-    asm.label("_piv_loop")
     asm.cmp_imm(11, 6)
     asm.b_cond("ge", "_piv_done")
+    asm.label("_piv_loop")
     asm.add(12, 9, 11, shift_lsl=3)
     asm.ldr_d_reg_lsl3(1, 8, 12)
     asm.fabs_d(1, 1)
     asm.fcmp_d(1, 0)
-    asm.b_cond("le", "_piv_next")
-    asm.fmov_d(0, 1)
-    asm.mov(10, 11)
-    asm.label("_piv_next")
+    asm.fcsel_d(0, 1, 0, "gt")
+    asm.csel(10, 11, 10, "gt")
     asm.add_imm(11, 11, 1)
-    asm.b("_piv_loop")
+    asm.cmp_imm(11, 6)
+    asm.b_cond("lt", "_piv_loop")
     asm.label("_piv_done")
 
-    # 2. Swap row k and row piv if piv != k
+    # 2. Swap row k and row piv if piv != k (bottom-tested 1-branch loop)
     asm.cmp(10, 9)
     asm.b_cond("eq", "_swap_done")
     asm.movz(11, 0)  # x11 = col c = 0..6
     asm.label("_swap_loop")
-    asm.cmp_imm(11, 7)
-    asm.b_cond("ge", "_swap_done")
     asm.add(12, 11, 9, shift_lsl=3)
     asm.add(13, 11, 10, shift_lsl=3)
     asm.ldr_d_reg_lsl3(0, 8, 12)
@@ -282,25 +319,24 @@ def _emit_gaussian_solve(asm: Arm64Asm) -> None:
     asm.str_d_reg_lsl3(1, 8, 12)
     asm.str_d_reg_lsl3(0, 8, 13)
     asm.add_imm(11, 11, 1)
-    asm.b("_swap_loop")
+    asm.cmp_imm(11, 7)
+    asm.b_cond("lt", "_swap_loop")
     asm.label("_swap_done")
 
-    # 3. Forward elimination for rows r = k + 1 .. 5
+    # 3. Forward elimination for rows r = k + 1 .. 5 (bottom-tested loops)
     asm.add(12, 9, 9, shift_lsl=3)
     asm.ldr_d_reg_lsl3(2, 8, 12)  # d2 = aug[k][k]
 
     asm.add_imm(11, 9, 1)  # x11 = r = k + 1
-    asm.label("_elim_row_loop")
     asm.cmp_imm(11, 6)
     asm.b_cond("ge", "_elim_done")
+    asm.label("_elim_row_loop")
     asm.add(12, 9, 11, shift_lsl=3)
     asm.ldr_d_reg_lsl3(3, 8, 12)
     asm.fdiv_d(3, 3, 2)  # d3 = factor = aug[r][k] / aug[k][k]
 
-    asm.add_imm(14, 9, 1)  # x14 = col c = k + 1 .. 6
+    asm.add_imm(14, 9, 1)  # x14 = col c = k + 1 .. 6 (always < 7 since k < 5)
     asm.label("_elim_col_loop")
-    asm.cmp_imm(14, 7)
-    asm.b_cond("ge", "_elim_col_done")
     asm.add(12, 14, 11, shift_lsl=3)
     asm.add(13, 14, 9, shift_lsl=3)
     asm.ldr_d_reg_lsl3(4, 8, 12)
@@ -308,11 +344,12 @@ def _emit_gaussian_solve(asm: Arm64Asm) -> None:
     asm.fmsub_d(4, 3, 5, 4)  # aug[r][c] -= factor * aug[k][c]
     asm.str_d_reg_lsl3(4, 8, 12)
     asm.add_imm(14, 14, 1)
-    asm.b("_elim_col_loop")
-    asm.label("_elim_col_done")
+    asm.cmp_imm(14, 7)
+    asm.b_cond("lt", "_elim_col_loop")
 
     asm.add_imm(11, 11, 1)
-    asm.b("_elim_row_loop")
+    asm.cmp_imm(11, 6)
+    asm.b_cond("lt", "_elim_row_loop")
     asm.label("_elim_done")
 
     asm.add_imm(9, 9, 1)
@@ -328,15 +365,16 @@ def _emit_gaussian_solve(asm: Arm64Asm) -> None:
     asm.ldr_d_reg_lsl3(0, 8, 12)  # d0 = aug[i][6]
 
     asm.add_imm(11, 9, 1)  # x11 = j = i + 1 .. 5
-    asm.label("_backsub_j_loop")
     asm.cmp_imm(11, 6)
     asm.b_cond("ge", "_backsub_j_done")
+    asm.label("_backsub_j_loop")
     asm.add(12, 11, 9, shift_lsl=3)
     asm.ldr_d_reg_lsl3(1, 8, 12)  # d1 = aug[i][j]
     asm.ldr_d_reg_lsl3(2, 15, 11)  # d2 = beta[j]
     asm.fmsub_d(0, 1, 2, 0)  # d0 -= aug[i][j] * beta[j]
     asm.add_imm(11, 11, 1)
-    asm.b("_backsub_j_loop")
+    asm.cmp_imm(11, 6)
+    asm.b_cond("lt", "_backsub_j_loop")
     asm.label("_backsub_j_done")
 
     asm.add(12, 9, 9, shift_lsl=3)
@@ -360,43 +398,64 @@ def _emit_pass2_residuals(asm: Arm64Asm) -> None:
     asm.ldr_q(11, 20, OFF_BETA + 16)  # v11 = [b2, b3]
     asm.ldr_q(12, 20, OFF_BETA + 32)  # v12 = [b4, b5]
 
-    asm.eor_v16b(15, 15, 15)  # d15 = rss = 0.0
-    asm.eor_v16b(16, 16, 16)  # d16 = tss = 0.0
-    asm.eor_v16b(19, 19, 19)  # d19 = Kahan comp for rss
-    asm.eor_v16b(20, 20, 20)  # d20 = Kahan comp for tss
+    asm.movi_2d_zero(15)  # v15 = [rss0, rss1]
+    asm.movi_2d_zero(16)  # v16 = [tss0, tss1]
+    asm.movi_2d_zero(19)  # v19 = Kahan comp for rss
+    asm.movi_2d_zero(20)  # v20 = Kahan comp for tss
 
     asm.mov(9, 24)  # ptr = data_ptr
-    asm.mov(10, 21)  # count = n_rows
+    asm.lsr_imm(10, 21, 1)  # pair_count = n_rows >> 1
+    asm.cbz(10, "_pass2_tail")
+
+    def _emit_row_sq(err2_reg: int, dy2_reg: int) -> None:
+        asm.ldr_q(0, 9, 0)
+        asm.ldr_q(1, 9, 16)
+        asm.ldr_q(2, 9, 32)
+        asm.ldr_d(3, 9, 48)
+        asm.add_imm(9, 9, 56)
+
+        asm.fmul_2d(4, 0, 10)  # [x0*b0, x1*b1]
+        asm.fmla_2d(4, 1, 11)  # + [x2*b2, x3*b3]
+        asm.fmla_2d(4, 2, 12)  # + [x4*b4, x5*b5]
+        asm.faddp_d(4, 4)  # d4 = yhat
+        asm.fsub_d(err2_reg, 3, 4)  # err = y - yhat
+        asm.fmul_d(err2_reg, err2_reg, err2_reg)  # err^2
+        asm.fsub_d(dy2_reg, 3, 14)  # dy = y - y_mean
+        asm.fmul_d(dy2_reg, dy2_reg, dy2_reg)  # dy^2
 
     asm.label("_pass2_loop")
-    asm.ldr_q(0, 9, 0)
-    asm.ldr_q(1, 9, 16)
-    asm.ldr_q(2, 9, 32)
-    asm.ldr_d(3, 9, 48)
-    asm.add_imm(9, 9, 56)
+    _emit_row_sq(5, 6)  # row even -> d5 = err_a^2, d6 = dy_a^2
+    _emit_row_sq(21, 22)  # row odd  -> d21 = err_b^2, d22 = dy_b^2
+    asm.ins_d_from_d0(5, 1, 21)  # v5 = [err_a^2, err_b^2]
+    asm.ins_d_from_d0(6, 1, 22)  # v6 = [dy_a^2, dy_b^2]
 
-    asm.fmul_2d(4, 0, 10)  # [x0*b0, x1*b1]
-    asm.fmla_2d(4, 1, 11)  # + [x2*b2, x3*b3]
-    asm.fmla_2d(4, 2, 12)  # + [x4*b4, x5*b5]
-    asm.faddp_d(4, 4)  # d4 = yhat
-    asm.fsub_d(5, 3, 4)  # d5 = err = y - yhat
-    asm.fmul_d(5, 5, 5)  # d5 = err^2
-    asm.fsub_d(7, 5, 19)  # Kahan rss += err^2
-    asm.fadd_d(8, 15, 7)
-    asm.fsub_d(19, 8, 15)
-    asm.fsub_d(19, 19, 7)
-    asm.fmov_d(15, 8)
+    # 128-bit NEON 2D Kahan update for RSS (v15, comp v19)
+    asm.fsub_2d(7, 5, 19)
+    asm.fadd_2d(8, 15, 7)
+    asm.fsub_2d(19, 8, 15)
+    asm.fsub_2d(19, 19, 7)
+    asm.mov_v16b(15, 8)
 
-    asm.fsub_d(6, 3, 14)  # d6 = dy = y - y_mean
-    asm.fmul_d(6, 6, 6)  # d6 = dy^2
-    asm.fsub_d(7, 6, 20)  # Kahan tss += dy^2
-    asm.fadd_d(8, 16, 7)
-    asm.fsub_d(20, 8, 16)
-    asm.fsub_d(20, 20, 7)
-    asm.fmov_d(16, 8)
+    # 128-bit NEON 2D Kahan update for TSS (v16, comp v20)
+    asm.fsub_2d(7, 6, 20)
+    asm.fadd_2d(8, 16, 7)
+    asm.fsub_2d(20, 8, 16)
+    asm.fsub_2d(20, 20, 7)
+    asm.mov_v16b(16, 8)
 
     asm.subs_imm(10, 10, 1)
     asm.b_cond("ne", "_pass2_loop")
+
+    asm.label("_pass2_tail")
+    asm.faddp_d(15, 15)  # d15 = rss0 + rss1
+    asm.faddp_d(16, 16)  # d16 = tss0 + tss1
+    asm.movz(10, 1)
+    asm.and_reg(10, 21, 10)
+    asm.cbz(10, "_pass2_done")
+    _emit_row_sq(5, 6)
+    asm.fadd_d(15, 15, 5)
+    asm.fadd_d(16, 16, 6)
+    asm.label("_pass2_done")
 
     # R2 = 1.0 - rss / tss; RMSE = sqrt(rss / n_rows)
     asm.ldr_d_lit(17, "_const_one")

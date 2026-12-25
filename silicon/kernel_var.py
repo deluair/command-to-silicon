@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import math
 import pathlib
+import struct
 
-from silicon.arm64 import COND, XZR, Arm64Asm
+from silicon.arm64 import XZR, Arm64Asm
 from silicon.macho import emit_macho_arm64
 from silicon.runtime_helpers import (
     emit_exit,
@@ -49,17 +50,6 @@ SEED_S2 = 0x94D049BB133111EB
 SEED_S3 = 0x369DEA0F31A53F85
 
 
-def _emit_csel(asm: Arm64Asm, rd: int, rn: int, rm: int, cond: str) -> None:
-    """CSEL Xd, Xn, Xm, cond (branchless conditional select)."""
-    cc = COND[cond.lower()]
-    asm.emit(0x9A800000 | ((rm & 0x1F) << 16) | (cc << 12) | ((rn & 0x1F) << 5) | (rd & 0x1F))
-
-
-def _emit_fcvtms_x_d(asm: Arm64Asm, xd: int, dn: int) -> None:
-    """FCVTMS Xd, Dn (FP64 -> signed 64-bit integer rounded toward -infinity / floor)."""
-    asm.emit(0x9E700000 | ((dn & 0x1F) << 5) | (xd & 0x1F))
-
-
 def _emit_xoshiro256pp(asm: Arm64Asm, dst: int, tmp: int) -> None:
     """Inline 10-instruction xoshiro256++ step using state registers x19..x22."""
     asm.add(dst, 19, 22)  # dst = s0 + s3
@@ -77,21 +67,21 @@ def _emit_xoshiro256pp(asm: Arm64Asm, dst: int, tmp: int) -> None:
 def _emit_hist_update(asm: Arm64Asm, st_fp_reg: int) -> None:
     """Update sum_S (d30), sum_S2 (d31), and histogram bin for terminal price in st_fp_reg.
 
-    Clobbers x2-x4, d2-d3. Preserves d0, d1, d9..d31 and x10..x11, x19..x28.
+    Clobbers x2-x4, d2-d3. Preserves d0, d1, d9..d31 and x10..x15, x19..x28.
     """
     asm.fadd_d(30, 30, st_fp_reg)  # sum_S += S_T
     asm.fmadd_d(31, st_fp_reg, st_fp_reg, 31)  # sum_S2 += S_T * S_T
 
-    asm.fsub_d(2, 20, st_fp_reg)  # d2 = L = S0 - S_T  (d20 = 100.0)
-    asm.fadd_d(3, 2, 21)  # d3 = L + 200.0     (d21 = 200.0)
-    asm.fmul_d(3, 3, 20)  # d3 = (L + 200.0) * 100.0
-    _emit_fcvtms_x_d(asm, 2, 3)  # x2 = floor((L + 200.0) * 100.0)
+    asm.fsub_d(2, 18, st_fp_reg)  # d2 = L = S0 - S_T  (d18 = 100.0)
+    asm.fadd_d(3, 2, 19)  # d3 = L + 200.0     (d19 = 200.0)
+    asm.fmul_d(3, 3, 18)  # d3 = (L + 200.0) * 100.0
+    asm.fcvtms_x_d(2, 3)  # x2 = floor((L + 200.0) * 100.0)
 
     # Branchless clamp x2 to [0, 32767] (x28 = 32767)
     asm.cmp_imm(2, 0)
-    _emit_csel(asm, 2, XZR, 2, "lt")
+    asm.csel(2, XZR, 2, "lt")
     asm.cmp(2, 28)
-    _emit_csel(asm, 2, 28, 2, "gt")
+    asm.csel(2, 28, 2, "gt")
 
     # Bin address = hist_base (x25) + (b << 4)
     asm.add(3, 25, 2, shift_lsl=4)
@@ -117,12 +107,9 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
     asm.add_f64_const("c_sqrt2", math.sqrt(2.0))
     asm.add_f64_const("c_ln2", ln2)
     asm.add_f64_const("c_inv_ln2", 1.0 / ln2)
-    asm.add_f64_const("c_neg_two", -2.0)
     asm.add_f64_const("c_drift", DRIFT)
-    asm.add_f64_const("c_vol", VOL)
     asm.add_f64_const("c_100", S0)
     asm.add_f64_const("c_200", HIST_OFFSET)
-    asm.add_f64_const("c_two", 2.0)
 
     # ln(m) = 2*t*(1 + t^2/3 + t^4/5 + ... + t^12/13) coefficients (error < 5e-13)
     asm.add_f64_const("c_ln3", 1.0 / 3.0)
@@ -137,10 +124,6 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
     asm.add_f64_const("c_exp4", 1.0 / 24.0)
     asm.add_f64_const("c_exp5", 1.0 / 120.0)
     asm.add_f64_const("c_exp6", 1.0 / 720.0)
-    asm.add_f64_const("c_exp7", 1.0 / 5040.0)
-    asm.add_f64_const("c_exp8", 1.0 / 40320.0)
-    asm.add_f64_const("c_exp9", 1.0 / 362880.0)
-    asm.add_f64_const("c_exp10", 1.0 / 3628800.0)
 
     # ---------------- 1. Parse CLI argc (x0) / argv (x1) ----------------
     asm.mov_imm64(23, DEFAULT_N_PATHS)
@@ -188,8 +171,13 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
     asm.mov_imm64(28, HIST_BINS - 1)  # 32767 max bin index
     asm.mov_imm64(10, 1000)  # exp k_int upper clamp
     asm.neg(11, 10)  # exp k_int lower clamp (-1000)
+    # Pin high-order exp Horner FP64 bit-patterns in integer regs x12..x15 (zero hot-loop loads!)
+    asm.mov_imm64(12, struct.unpack("<Q", struct.pack("<d", 1.0 / 3628800.0))[0])
+    asm.mov_imm64(13, struct.unpack("<Q", struct.pack("<d", 1.0 / 362880.0))[0])
+    asm.mov_imm64(14, struct.unpack("<Q", struct.pack("<d", 1.0 / 40320.0))[0])
+    asm.mov_imm64(15, struct.unpack("<Q", struct.pack("<d", 1.0 / 5040.0))[0])
 
-    # Load hot-loop FP64 constants once into d9..d29
+    # Load ALL hot-loop FP64 constants once into d9..d29 (zero constant memory loads in mc_loop!)
     asm.ldr_d_lit(9, "c_two_m52")
     asm.ldr_d_lit(10, "c_neg_one")
     asm.ldr_d_lit(11, "c_one")
@@ -198,19 +186,19 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
     asm.ldr_d_lit(14, "c_sqrt2")
     asm.ldr_d_lit(15, "c_ln2")
     asm.ldr_d_lit(16, "c_inv_ln2")
-    asm.ldr_d_lit(17, "c_neg_two")
-    asm.ldr_d_lit(18, "c_drift")
-    asm.ldr_d_lit(19, "c_vol")
-    asm.ldr_d_lit(20, "c_100")
-    asm.ldr_d_lit(21, "c_200")
-    asm.ldr_d_lit(22, "c_two")
-    asm.ldr_d_lit(23, "c_ln3")
-    asm.ldr_d_lit(24, "c_ln5")
-    asm.ldr_d_lit(25, "c_exp3")
-    asm.ldr_d_lit(26, "c_exp4")
-    asm.ldr_d_lit(27, "c_exp5")
-    asm.ldr_d_lit(28, "c_exp6")
-    asm.ldr_d_lit(29, "c_exp7")
+    asm.ldr_d_lit(17, "c_drift")
+    asm.ldr_d_lit(18, "c_100")
+    asm.ldr_d_lit(19, "c_200")
+    asm.ldr_d_lit(20, "c_ln3")
+    asm.ldr_d_lit(21, "c_ln5")
+    asm.ldr_d_lit(22, "c_ln7")
+    asm.ldr_d_lit(23, "c_ln9")
+    asm.ldr_d_lit(24, "c_ln11")
+    asm.ldr_d_lit(25, "c_ln13")
+    asm.ldr_d_lit(26, "c_exp3")
+    asm.ldr_d_lit(27, "c_exp4")
+    asm.ldr_d_lit(28, "c_exp5")
+    asm.ldr_d_lit(29, "c_exp6")
 
     # Zero path accumulators sum_S (d30) and sum_S2 (d31)
     asm.fmov_d_x(30, XZR)
@@ -231,13 +219,12 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
     asm.ucvtf_d_x(1, 0)
     asm.fmadd_d(1, 1, 9, 10)  # u2 = val * 2^-52 - 1.0
 
-    # s = u1^2 + u2^2 -> d2; reject if s >= 1.0 or s <= 1e-300
+    # s = u1^2 + u2^2 -> d2; fused 1-branch reject if s <= 1e-300 or s >= 1.0 or NaN
     asm.fmul_d(2, 0, 0)
     asm.fmadd_d(2, 1, 1, 2)
-    asm.fcmp_d(2, 11)
-    asm.b_cond("hs", "mc_loop")
     asm.fcmp_d(2, 13)
-    asm.b_cond("le", "mc_loop")
+    asm.fccmp_d(2, 11, 0x2, "gt")
+    asm.b_cond("hs", "mc_loop")
 
     # --- Pure Raw ARM64 IEEE-754 ln(s) ---
     asm.fmov_x_d(0, 2)  # raw bits of s
@@ -247,12 +234,12 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
     asm.orr_reg(0, 0, 27)
     asm.fmov_d_x(3, 0)  # d3 = mantissa m in [1.0, 2.0)
 
-    # Fold m > sqrt(2) -> m *= 0.5, e += 1 so m in [0.7071, 1.4142]
+    # Branchless fold m > sqrt(2) -> m *= 0.5, e += 1 (eliminates 58.6%/41.4% mispredict!)
+    asm.fmul_d(4, 3, 12)
+    asm.add_imm(2, 1, 1)
     asm.fcmp_d(3, 14)
-    asm.b_cond("le", "ln_no_fold")
-    asm.fmul_d(3, 3, 12)
-    asm.add_imm(1, 1, 1)
-    asm.label("ln_no_fold")
+    asm.fcsel_d(3, 4, 3, "gt")
+    asm.csel(1, 2, 1, "gt")
 
     asm.scvtf_d_x(4, 1)  # d4 = (double)e
     asm.fsub_d(5, 3, 11)  # d5 = m - 1.0
@@ -260,32 +247,30 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
     asm.fdiv_d(5, 5, 6)  # d5 = t = (m - 1) / (m + 1), |t| <= 0.1716
     asm.fmul_d(6, 5, 5)  # d6 = t^2
 
-    # Horner evaluation of 1 + t^2/3 + t^4/5 + ... + t^12/13 -> d7
-    asm.ldr_d_lit(7, "c_ln13")
-    asm.ldr_d_lit(8, "c_ln11")
-    asm.fmadd_d(7, 7, 6, 8)
-    asm.ldr_d_lit(8, "c_ln9")
-    asm.fmadd_d(7, 7, 6, 8)
-    asm.ldr_d_lit(8, "c_ln7")
-    asm.fmadd_d(7, 7, 6, 8)
-    asm.fmadd_d(7, 7, 6, 24)  # + 1/5
-    asm.fmadd_d(7, 7, 6, 23)  # + 1/3
+    # Register-resident Horner evaluation of 1 + t^2/3 + ... + t^12/13 -> d7 (0 memory loads!)
+    asm.fmadd_d(7, 25, 6, 24)  # c_ln13 * t^2 + c_ln11
+    asm.fmadd_d(7, 7, 6, 23)  # + 1/9
+    asm.fmadd_d(7, 7, 6, 22)  # + 1/7
+    asm.fmadd_d(7, 7, 6, 21)  # + 1/5
+    asm.fmadd_d(7, 7, 6, 20)  # + 1/3
     asm.fmadd_d(7, 7, 6, 11)  # + 1.0
 
-    asm.fmul_d(7, 7, 5)  # t * p
-    asm.fmul_d(7, 7, 22)  # ln(m) = 2 * t * p
+    asm.fadd_d(5, 5, 5)  # 2 * t
+    asm.fmul_d(7, 7, 5)  # ln(m) = 2 * t * p
     asm.fmadd_d(7, 4, 15, 7)  # ln(s) = ln(m) + e * ln(2)
 
     # factor = sqrt(-2.0 * ln(s) / s) -> d7
-    asm.fmul_d(7, 7, 17)
+    asm.fmov_d_imm8(8, 0x80)  # d8 = -2.0
+    asm.fmul_d(7, 7, 8)
     asm.fdiv_d(7, 7, 2)
     asm.fsqrt_d(7, 7)
 
     # Two independent N(0,1) variates -> GBM log-returns x0 (d0), x1 (d1)
+    asm.fmov_d_imm8(8, 0x50)  # d8 = VOL = 0.25
     asm.fmul_d(0, 0, 7)  # z0 = u1 * factor
     asm.fmul_d(1, 1, 7)  # z1 = u2 * factor
-    asm.fmadd_d(0, 0, 19, 18)  # x0 = drift + vol * z0
-    asm.fmadd_d(1, 1, 19, 18)  # x1 = drift + vol * z1
+    asm.fmadd_d(0, 0, 8, 17)  # x0 = drift + vol * z0
+    asm.fmadd_d(1, 1, 8, 17)  # x1 = drift + vol * z1
 
     # --- Interleaved Pure Raw ARM64 IEEE-754 exp(x0) & exp(x1) ---
     asm.fmul_d(2, 0, 16)  # x0 / ln(2)
@@ -295,38 +280,38 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
 
     # Clamp k0_int, k1_int to [-1000, 1000]
     asm.cmp(0, 10)
-    _emit_csel(asm, 0, 10, 0, "gt")
+    asm.csel(0, 10, 0, "gt")
     asm.cmp(0, 11)
-    _emit_csel(asm, 0, 11, 0, "lt")
+    asm.csel(0, 11, 0, "lt")
     asm.cmp(1, 10)
-    _emit_csel(asm, 1, 10, 1, "gt")
+    asm.csel(1, 10, 1, "gt")
     asm.cmp(1, 11)
-    _emit_csel(asm, 1, 11, 1, "lt")
+    asm.csel(1, 11, 1, "lt")
 
     asm.scvtf_d_x(2, 0)  # d2 = (double)k0
     asm.scvtf_d_x(3, 1)  # d3 = (double)k1
     asm.fmsub_d(4, 2, 15, 0)  # d4 = r0 = x0 - k0 * ln(2)
     asm.fmsub_d(5, 3, 15, 1)  # d5 = r1 = x1 - k1 * ln(2)
 
-    # Interleaved degree-10 Horner polynomials for exp(r0) -> d6, exp(r1) -> d7
-    asm.ldr_d_lit(6, "c_exp10")
-    asm.fmov_d(7, 6)
-    asm.ldr_d_lit(8, "c_exp9")
+    # Interleaved degree-10 Horner polynomials for exp(r0) -> d6, exp(r1) -> d7 (0 memory loads!)
+    asm.fmov_d_x(6, 12)  # c_exp10 = 1/10!
+    asm.fmov_d_x(8, 13)  # c_exp9  = 1/9!
+    asm.fmadd_d(7, 6, 5, 8)  # d7 = c_exp10 * r1 + c_exp9
+    asm.fmadd_d(6, 6, 4, 8)  # d6 = c_exp10 * r0 + c_exp9
+    asm.fmov_d_x(8, 14)  # c_exp8  = 1/8!
     asm.fmadd_d(6, 6, 4, 8)
     asm.fmadd_d(7, 7, 5, 8)
-    asm.ldr_d_lit(8, "c_exp8")
+    asm.fmov_d_x(8, 15)  # c_exp7  = 1/7!
     asm.fmadd_d(6, 6, 4, 8)
     asm.fmadd_d(7, 7, 5, 8)
-    asm.fmadd_d(6, 6, 4, 29)  # + 1/7!
+    asm.fmadd_d(6, 6, 4, 29)  # + 1/6!
     asm.fmadd_d(7, 7, 5, 29)
-    asm.fmadd_d(6, 6, 4, 28)  # + 1/6!
+    asm.fmadd_d(6, 6, 4, 28)  # + 1/5!
     asm.fmadd_d(7, 7, 5, 28)
-    asm.fmadd_d(6, 6, 4, 27)  # + 1/5!
+    asm.fmadd_d(6, 6, 4, 27)  # + 1/4!
     asm.fmadd_d(7, 7, 5, 27)
-    asm.fmadd_d(6, 6, 4, 26)  # + 1/4!
+    asm.fmadd_d(6, 6, 4, 26)  # + 1/3!
     asm.fmadd_d(7, 7, 5, 26)
-    asm.fmadd_d(6, 6, 4, 25)  # + 1/3!
-    asm.fmadd_d(7, 7, 5, 25)
     asm.fmadd_d(6, 6, 4, 12)  # + 1/2!
     asm.fmadd_d(7, 7, 5, 12)
     asm.fmadd_d(6, 6, 4, 11)  # + 1
@@ -334,26 +319,23 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
     asm.fmadd_d(6, 6, 4, 11)  # + 1
     asm.fmadd_d(7, 7, 5, 11)
 
-    # Multiply by exact IEEE-754 2^k and S0 (d20 = 100.0)
-    asm.add_imm(0, 0, 1023)
-    asm.lsl_imm(0, 0, 52)
+    # Multiply by exact IEEE-754 2^k (single shifted add using x27 = 1023<<52) and S0 (d18 = 100.0)
+    asm.add(0, 27, 0, shift_lsl=52)
     asm.fmov_d_x(2, 0)  # d2 = 2^k0
-    asm.add_imm(1, 1, 1023)
-    asm.lsl_imm(1, 1, 52)
+    asm.add(1, 27, 1, shift_lsl=52)
     asm.fmov_d_x(3, 1)  # d3 = 2^k1
     asm.fmul_d(6, 6, 2)  # exp(x0)
     asm.fmul_d(7, 7, 3)  # exp(x1)
-    asm.fmul_d(0, 6, 20)  # d0 = S_T0 = S0 * exp(x0)
-    asm.fmul_d(1, 7, 20)  # d1 = S_T1 = S0 * exp(x1)
+    asm.fmul_d(0, 6, 18)  # d0 = S_T0 = S0 * exp(x0)
+    asm.fmul_d(1, 7, 18)  # d1 = S_T1 = S0 * exp(x1)
 
-    # Record path 0, exit early if odd N_PATHS reached zero
+    # Record path 0, exit early if odd N_PATHS reached 1; otherwise record path 1 and step by 2
     _emit_hist_update(asm, 0)
-    asm.subs_imm(24, 24, 1)
+    asm.cmp_imm(24, 1)
     asm.b_cond("eq", "sim_done")
 
-    # Record path 1, loop while remaining > 0
     _emit_hist_update(asm, 1)
-    asm.subs_imm(24, 24, 1)
+    asm.subs_imm(24, 24, 2)
     asm.b_cond("ne", "mc_loop")
 
     asm.label("sim_done")
@@ -409,10 +391,10 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
     asm.fmadd_d(4, 5, 6, 4)  # d4 = total_tail_loss_sum
 
     asm.label("scan_fallback")
-    # VAR_99 = (b / 100.0) - 200.0 -> d24  (d20 = 100.0, d21 = 200.0)
+    # VAR_99 = (b / 100.0) - 200.0 -> d24  (d18 = 100.0, d19 = 200.0)
     asm.ucvtf_d_x(6, 1)
-    asm.fdiv_d(6, 6, 20)
-    asm.fsub_d(24, 6, 21)
+    asm.fdiv_d(6, 6, 18)
+    asm.fsub_d(24, 6, 19)
 
     # CVAR_99 = total_tail_loss_sum / tail_target -> d25
     asm.ucvtf_d_x(7, 3)

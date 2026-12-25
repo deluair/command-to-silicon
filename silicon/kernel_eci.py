@@ -75,7 +75,7 @@ def _emit_reciprocal_loop(
     dst_slot: int,
     len_reg: int,
 ) -> None:
-    """Compute dst[i] = (src[i] > 0.0) ? (1.0 / src[i]) : 0.0 for i in 0..len_reg-1."""
+    """Compute dst[i] = (src[i] > 0.0) ? (1.0 / src[i]) : 0.0 branchlessly."""
     asm.ldr(1, SP, src_slot)
     asm.ldr(2, SP, dst_slot)
     asm.mov(3, len_reg)
@@ -83,19 +83,12 @@ def _emit_reciprocal_loop(
     asm.ldr_d_lit(12, "const_zero_f64")
 
     loop_lbl = f"{prefix}_loop"
-    zero_lbl = f"{prefix}_zero"
-    next_lbl = f"{prefix}_next"
-
     asm.label(loop_lbl)
     asm.ldr_d_post(0, 1, 8)
+    asm.fdiv_d(1, 11, 0)
     asm.fcmp_d_zero(0)
-    asm.b_cond("le", zero_lbl)
-    asm.fdiv_d(0, 11, 0)
+    asm.fcsel_d(0, 1, 12, "gt")
     asm.str_d_post(0, 2, 8)
-    asm.b(next_lbl)
-    asm.label(zero_lbl)
-    asm.str_d_post(12, 2, 8)
-    asm.label(next_lbl)
     asm.subs_imm(3, 3, 1)
     asm.b_cond("ne", loop_lbl)
 
@@ -110,7 +103,7 @@ def _emit_deflate_norm_subroutine(asm: Arm64Asm, fn_label: str = "_deflate_norm"
 
     # Pass 1: NEON sum(v) -> mean in d9, broadcast to v3
     asm.mov(2, 0)
-    asm.eor_v16b(0, 0, 0)
+    asm.movi_2d_zero(0)
     asm.lsr_imm(3, 1, 1)
     asm.cbz(3, f"{fn_label}_sum_tail")
     asm.label(f"{fn_label}_sum_loop")
@@ -134,7 +127,7 @@ def _emit_deflate_norm_subroutine(asm: Arm64Asm, fn_label: str = "_deflate_norm"
 
     # Pass 2: v[i] -= mean and accumulate sum_sq = sum(v[i]^2) in v0
     asm.mov(2, 0)
-    asm.eor_v16b(0, 0, 0)
+    asm.movi_2d_zero(0)
     asm.lsr_imm(3, 1, 1)
     asm.cbz(3, f"{fn_label}_sub_tail")
     asm.label(f"{fn_label}_sub_loop")
@@ -319,7 +312,7 @@ def build_eci_binary(out_path: pathlib.Path) -> dict:
     # =========================================================================
     # 4. Compute row_sum[R], col_sum[C], and grand total (NEON 2D SIMD)
     # =========================================================================
-    asm.eor_v16b(10, 10, 10)  # d10 = total = 0.0
+    asm.movi_2d_zero(10)  # d10 = total = 0.0
     asm.movz(0, 0)  # x0 = r = 0
     asm.mov(1, 23)  # x1 = &M[r, 0]
     asm.ldr(2, SP, SLOT_ROW_SUM)  # x2 = &row_sum[r]
@@ -327,7 +320,7 @@ def build_eci_binary(out_path: pathlib.Path) -> dict:
     asm.ldr(7, SP, SLOT_C_BYTES)  # x7 = C_bytes
 
     asm.label("sum_r_loop")
-    asm.eor_v16b(0, 0, 0)  # v0 = [0.0, 0.0] row accumulator
+    asm.movi_2d_zero(0)  # v0 = [0.0, 0.0] row accumulator
     asm.mov(4, 1)  # x4 = &M[r, c]
     asm.mov(5, 3)  # x5 = &col_sum[c]
     asm.lsr_imm(6, 22, 1)  # x6 = C >> 1
@@ -383,38 +376,40 @@ def build_eci_binary(out_path: pathlib.Path) -> dict:
 
     asm.label("rca_r_loop")
     asm.ldr_d_post(1, 3, 8)  # d1 = row_sum[r]
-    asm.eor_v16b(3, 3, 3)  # d3 = kc0[r] accumulator = 0.0
+    asm.movi_2d_zero(3)  # d3 = kc0[r] accumulator = 0.0
+    asm.fcmp_d_zero(1)
+    asm.b_cond("gt", "rca_row_pos")
+    # Row sum <= 0: M_bin row stays 0 (XNU MAP_ANON zero-initialized), skip C cells
+    asm.ldr(8, SP, SLOT_C_BYTES)
+    asm.add(1, 1, 8)
+    asm.add(2, 2, 8)
+    asm.b("rca_r_next")
+
+    asm.label("rca_row_pos")
     asm.movz(7, 0)  # x7 = c = 0
 
     asm.label("rca_c_loop")
     asm.ldr_d_post(0, 1, 8)  # d0 = M[r, c]
-    asm.fcmp_d_zero(1)
-    asm.b_cond("le", "rca_is_zero")
     asm.ldr_d_reg_lsl3(2, 4, 7)  # d2 = col_sum[c]
-    asm.fcmp_d_zero(2)
-    asm.b_cond("le", "rca_is_zero")
     asm.fmul_d(4, 0, 10)  # d4 = M[r, c] * total
     asm.fmul_d(5, 1, 2)  # d5 = row_sum[r] * col_sum[c]
-    asm.fcmp_d(4, 5)
-    asm.b_cond("lt", "rca_is_zero")
-
-    # Active RCA cell
-    asm.str_d_post(11, 2, 8)  # M_bin[r, c] = 1.0
-    asm.add_imm(25, 25, 1)  # active_rca += 1
-    asm.fadd_d(3, 3, 11)  # kc0[r] += 1.0
-    asm.ldr_d_reg_lsl3(6, 6, 7)  # d6 = kp0[c]
-    asm.fadd_d(6, 6, 11)  # kp0[c] += 1.0
-    asm.str_d_reg_lsl3(6, 6, 7)
-    asm.b("rca_c_next")
-
-    asm.label("rca_is_zero")
-    asm.str_d_post(12, 2, 8)  # M_bin[r, c] = 0.0
-
-    asm.label("rca_c_next")
+    # Branchless predicate: col_sum[c] > 0.0 && M[r,c]*total >= row_sum[r]*col_sum[c]
+    # If col_sum[c] <= 0.0, fccmp sets NZCV=0b1000 (N=1,V=0 -> ge is false).
+    asm.fcmp_d_zero(2)
+    asm.fccmp_d(4, 5, 0x8, "gt")
+    asm.fcsel_d(6, 11, 12, "ge")  # d6 = active ? 1.0 : 0.0
+    asm.cset(8, "ge")  # x8 = active ? 1 : 0
+    asm.str_d_post(6, 2, 8)  # M_bin[r, c] = d6
+    asm.add(25, 25, 8)  # active_rca += x8
+    asm.fadd_d(3, 3, 6)  # kc0[r] += d6
+    asm.ldr_d_reg_lsl3(7, 6, 7)  # d7 = kp0[c]
+    asm.fadd_d(7, 7, 6)  # kp0[c] += d6
+    asm.str_d_reg_lsl3(7, 6, 7)
     asm.add_imm(7, 7, 1)
     asm.cmp(7, 22)
     asm.b_cond("lt", "rca_c_loop")
 
+    asm.label("rca_r_next")
     asm.str_d_post(3, 5, 8)  # kc0[r] = d3
     asm.add_imm(0, 0, 1)
     asm.cmp(0, 21)
@@ -479,7 +474,7 @@ def build_eci_binary(out_path: pathlib.Path) -> dict:
     asm.label("mt_r2_loop")
     asm.mov(3, 19)  # x3 = &W[r, 0]
     asm.mov(4, 2)  # x4 = &M_bin[r2, 0]
-    asm.eor_v16b(0, 0, 0)  # v0 = [0.0, 0.0]
+    asm.movi_2d_zero(0)  # v0 = [0.0, 0.0]
     asm.lsr_imm(5, 22, 1)  # x5 = C >> 1
     asm.cbz(5, "mt_c_tail")
 
@@ -548,7 +543,7 @@ def build_eci_binary(out_path: pathlib.Path) -> dict:
     asm.label("pi_row_loop")
     asm.mov(2, 28)  # x2 = &M_tilde[r, r2]
     asm.mov(3, 19)  # x3 = &v[r2]
-    asm.eor_v16b(0, 0, 0)  # v0 = [0.0, 0.0]
+    asm.movi_2d_zero(0)  # v0 = [0.0, 0.0]
     asm.lsr_imm(4, 21, 1)  # x4 = R >> 1
     asm.cbz(4, "pi_tail")
 
@@ -592,7 +587,7 @@ def build_eci_binary(out_path: pathlib.Path) -> dict:
     # =========================================================================
     # Pass 1: mean = sum(v) / R
     asm.mov(2, 19)
-    asm.eor_v16b(0, 0, 0)
+    asm.movi_2d_zero(0)
     asm.lsr_imm(3, 21, 1)
     asm.cbz(3, "std_sum_tail")
     asm.label("std_sum_loop")
@@ -614,7 +609,7 @@ def build_eci_binary(out_path: pathlib.Path) -> dict:
 
     # Pass 2: v[i] -= mean, accumulate sum_sq
     asm.mov(2, 19)
-    asm.eor_v16b(0, 0, 0)
+    asm.movi_2d_zero(0)
     asm.lsr_imm(3, 21, 1)
     asm.cbz(3, "std_var_tail")
     asm.label("std_var_loop")
