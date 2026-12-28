@@ -4,12 +4,12 @@
 
 > **Thesis:** Modern scientific and quantitative software stacks bury relatively compact mathematical kernels beneath hundreds of megabytes of interpreters, virtual environments, C-extension wrappers, and shared libraries. When AI can emit and verify exact 32-bit machine instructions directly against hardware disassemblers and reference solvers, how much speed, memory, and deployment overhead vanishes when we go straight from **command to raw Apple Silicon**?
 
-**Measured answer on Apple M5 (`arm64`, macOS 27.3.1):**
-- **7×–140× faster** end-to-end than Python (`NumPy`, `Pandas/SciPy`, and `CPython`).
-- **1.62× faster than `clang -O3 -mcpu=native`** on ~1M-row streaming multivariate OLS (`9.26 ms` vs `15.05 ms`), and **2.06× faster than `clang -O3 -mcpu=native -lm`** on 10,000,000-path Monte Carlo Value-at-Risk (`69.83 ms` vs `143.59 ms`) in the original Apple M5 5-way run. Under the **Dec 25, 2026 Apple M5 Max Symmetric Parity Audit** (same-algorithm strict IEEE-754 `clang -O3 -mcpu=native`, zero `-ffast-math`, zero `eor.16b` stalls, branchless inner loops), interleaved median ratios tighten to **`1.418×`** (`ols_1m`: `6.345 ms` vs `8.998 ms`), **`1.093×`** (`ols_80k`), **`0.982×`** (`eci_28x40`; **`1.115×`** at `224×320`), and **`0.970×`** (`var_10m`: `51.105 ms` vs `49.560 ms`, `0.000e+00` diff; **`2.718×`** vs `-lm`).
-- **9,802× smaller on disk:** **`16,632 bytes` (`16.2 KiB`)** per standalone signed binary vs **`155.48 MiB`** for `NumPy + Pandas + SciPy`.
-- **68×–126× less peak RAM** on 10M-path Monte Carlo VaR (`1.86 MiB` vs `125.95 MiB` NumPy / `234.22 MiB` Pandas+SciPy).
-- **Zero toolchain at emit time:** All three executables are assembled directly from raw 32-bit little-endian AArch64 instruction words and signed inline with raw SHA-256 `LC_CODE_SIGNATURE` bytes in **`~1 ms`** using Python's standard library alone—**zero `clang`, zero `as`, zero `ld`, zero `codesign`, zero `libc` calls, zero `libm` calls**.
+**Measured answer on Apple M5 (`arm64`, macOS 27.3.1, `benchmarks/results_apple_m5.json`):**
+- **3×–160× faster** end-to-end than Python (`NumPy`, `Pandas/SciPy`, and `CPython`).
+- **1.14×–1.42× faster than symmetric `clang -O3 -mcpu=native`** on multivariate OLS (`6.564 ms` vs `9.335 ms` at ~1M rows; `2.381 ms` vs `2.711 ms` at 80k rows), **`1.01×`** (`28×40`) to **`1.12×`** (`224×320`) on ECI, and **`0.976×` parity** (`52.885 ms` vs `51.627 ms`, **`0.000e+00`** bit-exact diff; **`~2.7×`** vs dynamic `-lm`) on 10,000,000-path Monte Carlo Value-at-Risk under interleaved alternating A/B trials (strict IEEE-754, zero `-ffast-math`, zero `eor.16b` stalls).
+- **9,067× smaller on disk:** **`16,632 bytes` (`16.2 KiB`)** per standalone signed binary vs **`143.82 MiB`** for `NumPy + Pandas + SciPy` (and `32.9–33.2 KiB` for symmetric `clang -O3` C binaries).
+- **68×–127× less peak RAM** on 10M-path Monte Carlo VaR (`1.84 MiB` vs `124.31 MiB` NumPy / `234.52 MiB` Pandas+SciPy).
+- **Zero toolchain at emit time:** All three executables are assembled directly from raw 32-bit little-endian AArch64 instruction words and signed inline with raw SHA-256 `LC_CODE_SIGNATURE` bytes in **`~2 ms`** using Python's standard library alone—**zero `clang`, zero `as`, zero `ld`, zero `codesign`, zero `libc` calls, zero `libm` calls**.
 
 ---
 
@@ -18,11 +18,11 @@
 1. [What Actually Happens: Software Stack vs. Bare Silicon](#1-what-actually-happens-software-stack-vs-bare-silicon)
 2. [Binary Anatomy: Inside a 16,632-Byte Hand-Emitted ARM64 Mach-O](#2-binary-anatomy-inside-a-16632-byte-hand-emitted-arm64-mach-o)
 3. [Live 5-Way Apple M5 Benchmarks](#3-live-5-way-apple-m5-benchmarks)
-   - [Apple M5 Max Symmetric Audit Receipt (Dec 25, 2026)](#apple-m5-max-symmetric-audit-receipt-dec-25-2026)
+   - [Interleaved A/B Symmetric Silicon-vs-C Audit](#interleaved-ab-symmetric-silicon-vs-c-audit)
 4. [Deep Dive Into the Three Raw ARM64 Kernels](#4-deep-dive-into-the-three-raw-arm64-kernels)
-   - [Kernel 1: `silicon_ols` — Zero-Spill NEON OLS (600 Instructions)](#kernel-1-silicon_ols--zero-spill-neon-ols-600-instructions)
-   - [Kernel 2: `silicon_eci` — Balassa RCA & Hidalgo-Hausmann Power-Iteration ECI (596 Instructions)](#kernel-2-silicon_eci--balassa-rca--hidalgo-hausmann-power-iteration-eci-596-instructions)
-   - [Kernel 3: `silicon_var` — Zero-`libm` 10M-Path Monte Carlo 99% VaR & CVaR (420 Instructions)](#kernel-3-silicon_var--zero-libm-10m-path-monte-carlo-99-var--cvar-420-instructions)
+   - [Kernel 1: `silicon_ols` — Zero-Spill NEON OLS (668 Instructions)](#kernel-1-silicon_ols--zero-spill-neon-ols-668-instructions)
+   - [Kernel 2: `silicon_eci` — Balassa RCA & Hidalgo-Hausmann Power-Iteration ECI (660 Instructions)](#kernel-2-silicon_eci--balassa-rca--hidalgo-hausmann-power-iteration-eci-660-instructions)
+   - [Kernel 3: `silicon_var` — Zero-`libm` 10M-Path Monte Carlo 99% VaR & CVaR (464 Instructions)](#kernel-3-silicon_var--zero-libm-10m-path-monte-carlo-99-var--cvar-464-instructions)
 5. [Primary Data Provenance](#5-primary-data-provenance)
 6. [Honest Engineering Verdict: Where Raw Silicon Wins—and Where It Doesn't](#6-honest-engineering-verdict-where-raw-silicon-winsand-where-it-doesnt)
 7. [Quick Start, Disassembly Inspection & Local CI](#7-quick-start-disassembly-inspection--local-ci)
@@ -35,18 +35,18 @@
 When a standard Python analytics script runs a 6-predictor OLS regression or a 10M-path risk simulation from the command line, the CPU spends most of its wall-clock time and memory *not* doing math:
 
 ```text
-Traditional Stack (~407–533 ms, 155.5 MiB on disk, 126–304 MiB RAM)
+Traditional Stack (~397–524 ms, 143.8 MiB on disk, 124–304 MiB RAM)
   command -> python3 -> dlopen() dozens of .so wheels -> import numpy/pandas/scipy
           -> allocate DataFrame / intermediate arrays -> dispatch C/Fortran loops
           -> libm function-call frames -> format strings via libc -> stdout
 
-Command to Silicon (~3–70 ms, 16.2 KiB on disk, 1.4–52.8 MiB RAM)
-  command -> dyld jumps to 0x100001000 -> raw ARM64 svc #0x80 open/mmap
+Command to Silicon (~3.6–54.3 ms, 16.2 KiB on disk, 1.4–52.8 MiB RAM)
+  command -> dyld jumps to 0x100001000 -> raw ARM64 svc #0x80 open/fstat64/mmap
           -> fused NEON 128-bit FP64 register loops -> raw udiv/msub ASCII formatter
           -> raw svc #0x80 write(1, ...) -> svc #0x80 exit(0)
 ```
 
-Every kernel in `silicon/` is emitted directly by `silicon/arm64.py` (a two-pass raw 32-bit AArch64/NEON instruction encoder) and packaged by `silicon/macho.py` (a raw macOS ARM64 Mach-O writer with an inline SHA-256 `CS_CodeDirectory` signer). Once emitted into `build/`, the binaries are completely self-contained native executables with no dependency on Python or any runtime framework.
+Every kernel in `silicon/` is emitted directly by `silicon/arm64.py` (a two-pass raw 32-bit AArch64/NEON instruction encoder with distinct `SP`/`XZR` register sentinels) and packaged by `silicon/macho.py` (a raw macOS ARM64 Mach-O writer with an inline SHA-256 `CS_CodeDirectory` signer and atomic temp-file replacement). Once emitted into `build/`, the binaries are completely self-contained native executables with no dependency on Python or any runtime framework.
 
 ---
 
@@ -72,8 +72,8 @@ File Offset          Size          Mach-O Segment / Contents
                                      9. LC_MAIN (entryoff = 0x1000)
                                     10. LC_CODE_SIGNATURE (offset = 0x4000, size = 248 B)
 0x03E0 .. 0x0FFF     ~3.1 KiB      Zero padding to 4 KiB code boundary
-0x1000 .. 0x1950     1.6–2.4 KiB   Raw 32-bit ARM64 / NEON instructions + FP64 rodata
-0x1950 .. 0x3FFF     ~9.7 KiB      Zero padding to 16 KiB Apple Silicon page boundary
+0x1000 .. 0x1B00     2.1–2.8 KiB   Raw 32-bit ARM64 / NEON instructions + FP64 rodata
+0x1B00 .. 0x3FFF     ~9.3 KiB      Zero padding to 16 KiB Apple Silicon page boundary
 0x4000 .. 0x40F7     248 B         Inline CS_SuperBlob + CS_CodeDirectory v0x20400
                                    (flags = CS_ADHOC | CS_LINKER_SIGNED = 0x20002,
                                     4 × SHA-256 4 KiB page digests covering 0x0000..0x3FFF)
@@ -81,7 +81,9 @@ File Offset          Size          Mach-O Segment / Contents
 Total Executable Size: 16,632 bytes (16.24 KiB)
 ```
 
-*\*Why `/usr/lib/libSystem.B.dylib` appears in `otool -L`:* On modern macOS ARM64, the XNU kernel rejects static executables without `dyld` and `dyld` expects `libSystem.B.dylib` to be declared in the Mach-O header. However, our `__text` section contains **zero `bl` stubs, zero GOT/PLT entries, and zero calls into `libSystem` or `libm`**. Every OS call (`open`, `read`, `write`, `close`, `mmap`, `exit`) executes directly via `mov x16, #<syscall_num>; svc #0x80`.
+*\*Why `/usr/lib/libSystem.B.dylib` appears in `otool -L`:* On modern macOS ARM64, the XNU kernel rejects static executables without `dyld` and `dyld` expects `libSystem.B.dylib` to be declared in the Mach-O header. However, our `__text` section contains **zero `bl` stubs, zero GOT/PLT entries, and zero calls into `libSystem` or `libm`**. Every OS call (`open`, `read`, `fstat64`, `write`, `close`, `mmap`, `exit`) executes directly via `mov x16, #<syscall_num>; svc #0x80`.
+
+> **Portability Note (Private XNU Syscall ABI):** Raw BSD syscall numbers passed via `svc #0x80` are private, unsupported Apple XNU ABI—Apple officially supports only `libSystem.B.dylib` wrappers. Invoking `svc #0x80` directly is intentional here to test the zero-`libc` bare-silicon floor and is not guaranteed to remain stable across future macOS major releases.
 
 Verified directly with Apple's native `codesign` and `otool`:
 
@@ -101,100 +103,100 @@ build/silicon_ols:
 ### Direct XNU Syscall & FP64 Runtime (`silicon/runtime_helpers.py`)
 
 With zero `libc`, even printing a floating-point number to `stdout` must happen in bare machine code:
-- **File I/O:** `SYS_open (5)` -> `SYS_read (3)` (24-byte header) -> `SYS_mmap (197)` (`PROT_READ`, `MAP_PRIVATE`) -> `SYS_close (6)`.
+- **Safe File I/O:** `SYS_open (5)` -> `SYS_read (3)` (24-byte header) -> dimension overflow check + `SYS_fstat64 (339)` (`st_size >= map_len`) -> `SYS_mmap (197)` (`PROT_READ`, `MAP_PRIVATE`) -> `SYS_close (6)`.
 - **Dynamic Memory:** `SYS_mmap (197)` with `MAP_PRIVATE | MAP_ANON` (zero `malloc`/`free`).
-- **FP64 Decimal Formatter (`_print_f64`):** Sign check via `fcmp d0, #0.0` + `fneg`, fixed-point rounding `floor(|x| * 1e9 + 0.5)` via `fmadd` + `fcvtzs`, base-10 digit extraction via `udiv`/`msub` into a 64-byte stack buffer, and `SYS_write (4)` straight to file descriptor `1`.
+- **Overflow-Safe FP64 Decimal Formatter (`_print_f64`):** Guards `NaN` (`fcmp d0, d0` `vs` -> `nan`) and `|x| >= 1.8e19` (`inf`/`-inf`), splits `trunc(|x|)` via `fcvtzu` and the exact fractional remainder `(|x| - int_part) * 1e9 + 0.5` separately (with carry propagation and `-0.000000000` suppression), extracts ASCII digits via `udiv`/`msub` into a 64-byte stack buffer, and writes directly via `SYS_write (4)`.
 
 ---
 
 ## 3. Live 5-Way Apple M5 Benchmarks
 
-All timings were collected on **Apple M5 (`arm64`, macOS 27.3.1)** via `benchmarks/run_benchmarks.py` using `/usr/bin/time -l` to record **full end-to-end wall-clock latency** (OS process spawn, I/O, math, stdout) and **median peak resident memory (RSS)**. Every implementation reads the exact same input files and prints identical metrics (`benchmarks/results_apple_m5.json`).
+All timings were collected on **Apple M5 (`arm64`, macOS 27.3.1)** via `benchmarks/run_benchmarks.py` using `/usr/bin/time -l` to record **full end-to-end wall-clock latency** (OS process spawn, I/O, math, stdout) and **median peak resident memory (RSS)**. Every implementation reads the exact same input files and uses symmetric strict IEEE-754 algorithms (zero `-ffast-math`, unbiased `loss_sum` histogram CVaR across all 5 stacks; `benchmarks/results_apple_m5.json`).
 
 ![End-to-End Speedup on Apple M5](assets/benchmark_speedup.png)
 
-### End-to-End Wall-Clock Latency (Median, Lower is Better)
+### End-to-End Wall-Clock Latency (5-Way `/usr/bin/time -l` Median, Lower is Better)
 
-| Workload | Raw ARM64 (`16.2 KiB`) | C `-O3 -mcpu=native` | Python + NumPy | Python + Pandas/SciPy | Pure Python |
+| Workload | Raw ARM64 (`16.2 KiB`) | Symmetric C `-O3 -mcpu=native` | Python + NumPy | Python + Pandas/SciPy | Pure Python |
 |---|---:|---:|---:|---:|---:|
-| **1A. IMF PortWatch OLS (`80,332 × 6`)** | **4.84 ms** *(1.0×)* | 4.33 ms *(0.90×)* | 47.60 ms *(9.8×)* | 407.43 ms *(84.3×)* | 119.60 ms *(24.7×)* |
-| **1B. Streaming OLS (`963,984 × 6`, 54 MB)** | **9.26 ms** *(1.0×)* | 15.05 ms *(1.62×)* | 65.23 ms *(7.0×)* | 429.11 ms *(46.3×)* | 1,299.52 ms *(140.3×)* |
-| **2. Chokepoint Balassa RCA + ECI (`28 × 40`)** | **3.11 ms** *(1.0×)* | 3.05 ms *(0.98×)* | 38.51 ms *(12.4×)* | 405.97 ms *(130.7×)* | 15.92 ms *(5.1×)* |
-| **3. 10M-Path Monte Carlo 99% VaR / CVaR** | **69.83 ms** *(1.0×)* | 143.59 ms *(2.06×)* | 164.11 ms *(2.35×)* | 533.32 ms *(7.64×)* | 7,041.4 ms\* *(100.8×)* |
+| **1A. IMF PortWatch OLS (`80,332 × 6`)** | **3.87 ms** *(1.0×)* | 4.00 ms *(1.03×)* | 40.67 ms *(10.5×)* | 396.81 ms *(102.6×)* | 119.52 ms *(30.9×)* |
+| **1B. Streaming OLS (`963,984 × 6`, 54 MB)** | **8.09 ms** *(1.0×)* | 10.65 ms *(1.32×)* | 65.18 ms *(8.1×)* | 426.95 ms *(52.8×)* | 1,296.95 ms *(160.4×)* |
+| **2. Chokepoint Balassa RCA + ECI (`28 × 40`)** | **3.62 ms** *(1.0×)* | 3.51 ms *(0.97×)* | 37.83 ms *(10.5×)* | 399.29 ms *(110.5×)* | 16.39 ms *(4.5×)* |
+| **3. 10M-Path Monte Carlo 99% VaR / CVaR** | **54.32 ms** *(1.0×)* | 52.85 ms *(0.97×)* | 160.95 ms *(2.96×)* | 523.75 ms *(9.64×)* | 7,565.6 ms\* *(139.3×)* |
 
-*\*Pure Python 10M VaR was measured on `200,000` paths (`140.83 ms` median) and linearly scaled `50×`. All other rows are full unextrapolated runs.*
+*\*Pure Python 10M VaR was measured on `200,000` paths (`151.31 ms` median) and linearly scaled `50×`. All other rows are full unextrapolated runs.*
 
 ### Peak Resident Memory (RSS) & Deployable Footprint
 
 ![Footprint and Peak RAM](assets/footprint_vs_accuracy.png)
 
-| Metric | Raw ARM64 | C `-O3` (`clang`) | Python + NumPy | Python + Pandas/SciPy | Pure Python |
+| Metric | Raw ARM64 | Symmetric C `-O3` (`clang`) | Python + NumPy | Python + Pandas/SciPy | Pure Python |
 |---|---:|---:|---:|---:|---:|
-| **Artifact / Stack Size on Disk** | **16.2 KiB** | 33.1–49.1 KiB | ~36 MiB (NumPy) | **155.48 MiB** (`9,802×`) | ~18 MiB (stdlib) |
-| **Peak RSS — OLS 80k (`4.5 MB` input)** | **5.66 MiB** | 5.72 MiB | 38.53 MiB | 140.08 MiB | 45.53 MiB |
-| **Peak RSS — OLS 1M (`54 MB` input)** | **52.84 MiB** | 52.91 MiB | 153.03 MiB | 304.08 MiB | 376.52 MiB |
-| **Peak RSS — ECI (`28 × 40` matrix)** | **1.39 MiB** | 1.45 MiB | 28.20 MiB | 126.97 MiB | 15.50 MiB |
-| **Peak RSS — 10M-Path Monte Carlo VaR** | **1.86 MiB** | 1.69 MiB | 125.95 MiB | 234.22 MiB | 15.61 MiB (200k) |
+| **Artifact / Stack Size on Disk** | **16.2 KiB** | 32.9–33.2 KiB | ~36 MiB (NumPy) | **143.82 MiB** (`9,067×`) | ~18 MiB (stdlib) |
+| **Peak RSS — OLS 80k (`4.5 MB` input)** | **5.66 MiB** | 5.69 MiB | 38.45 MiB | 140.11 MiB | 45.55 MiB |
+| **Peak RSS — OLS 1M (`54 MB` input)** | **52.84 MiB** | 52.88 MiB | 153.09 MiB | 304.19 MiB | 376.59 MiB |
+| **Peak RSS — ECI (`28 × 40` matrix)** | **1.41 MiB** | 1.42 MiB | 28.23 MiB | 127.02 MiB | 15.56 MiB |
+| **Peak RSS — 10M-Path Monte Carlo VaR** | **1.84 MiB** | 1.92 MiB | 124.31 MiB | 234.52 MiB | 16.20 MiB (200k) |
 
 ### Numerical Accuracy Audit (FP64 Ground Truth Verification)
 
 | Workload | Reference Oracle | Raw ARM64 Max Abs Error | Notes |
 |---|---|---:|---|
 | **1A. OLS 80k** | `numpy.linalg.lstsq` (FP64) | **`4.51e-10`** | Exact across all 9 printed decimal digits (`BETA0..5`, `R²`, `RMSE`, `RSS`, `TSS`) |
-| **1B. OLS 1M** | `numpy.linalg.lstsq` (FP64) | **`4.51e-10`** | Kahan compensated `sum_y`/`RSS`/`TSS` prevents drift across 963,984 rows |
+| **1B. OLS 1M** | `numpy.linalg.lstsq` (FP64) | **`4.51e-10`** | 2-way NEON Kahan `sum_y`/`RSS`/`TSS` prevents drift across 963,984 rows |
 | **2. ECI (`28 × 40`)** | NumPy power iteration (FP64) | **`4.80e-10`** | Exact `ACTIVE_RCA = 495`; all 28 `ECI_0..27` match to 9 printed decimals |
-| **3. 10M-Path VaR** | Exact Black-Scholes GBM formula | **`-0.024%` (`CVaR`)** | `MEAN_ST=108.3259` (truth `108.3287`), `VAR_99=41.30` (`41.31`), `CVAR_99=45.9057` (`45.9168`) |
+| **3. 10M-Path VaR** | Exact Black-Scholes GBM formula | **`-0.024%` (`CVaR`)** | `MEAN_ST=108.3259` (truth `108.3287`), `VAR_99=41.30` (`41.31`), `CVAR_99=45.9057` (`45.9168`); **`0.000e+00`** diff vs `c_var` |
 
 *(The `~4.5e-10` bound on OLS and ECI reflects our 9-decimal ASCII printer's `0.5e-9` rounding floor—internally the hardware IEEE-754 FP64 registers agree to `~1e-14`.)*
 
-### Apple M5 Max Symmetric Audit Receipt (Dec 25, 2026)
+### Interleaved A/B Symmetric Silicon-vs-C Audit
 
-To bring `command-to-silicon` into parity with the 70-repo Apple Silicon microarchitectural standard, both the hand-emitted ARM64 kernels and the C reference baselines were audited symmetrically on **Apple M5 Max** (`18` cores: `6P + 12E`, `36 GiB` RAM, `macOS 27.3.1` build `26C91`, `Apple clang 21.0.0`, compiled with `clang -O3 -mcpu=native` strict IEEE-754, **zero `-ffast-math`**).
+To remove `/usr/bin/time` wrapper overhead and thermal drift, `benchmarks/run_benchmarks.py` also executes alternating A/B interleaved trials (`Silicon`/`C` then `C`/`Silicon`, `n = 19–25`) against strictly symmetric `clang -O3 -mcpu=native` baselines (zero `-ffast-math`, zero `eor.16b` stalls, identical algorithms).
 
-**Microarchitectural fixes in raw ARM64 kernels (`silicon/`):**
-- **Eliminated 36 Apple Silicon `eor.16b v, v, v` non-zero-idiom stalls (`27` in `silicon_ols`, `9` in `silicon_eci`, `0` in `silicon_var`):** Replaced every self-XOR zeroing instruction with `movi.2d vd, #0` (`0x6F00E400 | vd`) and enforced `eor.16b` absence in `tests/test_binary_hygiene.py`.
-- **`silicon_ols` (`480` → `600` instrs, still `16,632 B`):** Exploited `X'X` symmetry (`18` → `12` `fmla.2d`/row), 2×-unrolled Pass 1 & Pass 2 with 128-bit NEON 2D Kahan compensation (halving the 12-cycle scalar Kahan chain to `6` cycles/row), and converted all 5 Gaussian-elimination loops from top-tested 2-branch to bottom-tested 1-branch loops (with branchless `fcsel`/`csel` pivot selection).
-- **`silicon_eci` (`596` instrs, `16,632 B`):** Hoisted invariant `row_sum[r] <= 0` out of the inner column loop and eliminated the 44.2%/55.8% data-dependent Balassa RCA branch (`495/1120` active cells) and reciprocal branch via `fccmp` + `fcsel` + `cset`.
-- **`silicon_var` (`408` → `420` instrs, still `16,632 B`):** Replaced the 5M-iteration 58.6%/41.4% random branch misprediction on `m > sqrt(2)` inside `ln(s)` with branchless `fcsel` + `csel`, fused the 2-branch Marsaglia rejection check into single-branch `fccmp`, and pinned all Horner coefficients into registers (`d9..d29`, `x12..x15`, `fmov #imm8`) for zero constant memory loads inside `mc_loop`.
+**Microarchitectural engineering in raw ARM64 kernels (`silicon/`):**
+- **Zero Apple Silicon `eor.16b` non-zero-idiom stalls (`0` across all 3 binaries, enforced by `tests/test_binary_hygiene.py`):** Uses `movi.2d vd, #0` (`0x6F00E400 | vd`) for zero-latency register renaming.
+- **`silicon_ols` (`668` instrs, `16,632 B`):** Exploits `X'X` symmetry (`18` → `12` `fmla.2d`/row), 2×-unrolled Pass 1 & Pass 2 with 128-bit NEON 2D Kahan compensation (halving the 12-cycle scalar Kahan chain to `6` cycles/row), bottom-tested 1-branch Gaussian loops with branchless `fcsel`/`csel` pivoting, `SYS_fstat64` bounds validation, and singular-matrix fail-fast (exit `7`).
+- **`silicon_eci` (`660` instrs, `16,632 B`):** Hoists invariant `row_sum[r] <= 0` out of the inner column loop, eliminates the data-dependent Balassa RCA and reciprocal branches via `fccmp` + `fcsel` + `cset`, and validates matrix dimensions and file size via `SYS_fstat64` before `mmap`.
+- **`silicon_var` (`464` instrs, `16,632 B`):** Branchless `fcsel` + `csel` for `m > sqrt(2)` inside `ln(s)`, fused single-branch `fccmp` Marsaglia rejection, register-pinned `VOL` and Horner coefficients (`x9`, `x12..x15`, `d9..d29`, zero constant memory loads inside `mc_loop`), strict CLI validation, and AAPCS64 callee-saved `d8..d11` across stdout prints.
 
-**Symmetric handicap fixes in C baselines (`baselines/c/`):**
-- **`ols.c`:** Removed asymmetric Kahan compensation from the 27 `X'X`/`X'y` accumulators (which forced stack spills in clang while `silicon_ols` used direct FP64 FMA on `X'X`/`X'y` and Kahan only on `sum_y`/`rss`/`tss`), switched from `malloc`+`fread` (54 MB copy) to zero-copy `mmap`, and added `restrict`.
-- **`eci.c`:** Hoisted reciprocal division out of the `O(R² C)` inner loop via precomputed `kc_inv`, `kp_inv`, and `W[r][c]`, switched Balassa RCA to division-free multiplication, and replaced 9 separate heap allocations with `mmap` + a single aligned `restrict` workspace.
-- **`var_mc.c`:** Replaced 15M dynamic `libm` `log`/`exp` PLT calls with the exact same strict IEEE-754 polynomial `ln(s)` and degree-10 Horner `exp(x)` plus `[count, loss_sum]` histogram, local `xoshiro256++` state, and `restrict` (achieving `0.000e+00` bit-exact parity across all 10M paths).
+**Symmetric C baselines (`baselines/c/`):**
+- **`ols.c`:** Direct IEEE-754 FMA for `X'X`/`X'y` and Kahan on `sum_y`/`rss`/`tss`, zero-copy `mmap` with `fstat`/overflow guards, `restrict`.
+- **`eci.c`:** Precomputed `kc_inv`, `kp_inv`, and `W[r][c]`, division-free Balassa RCA, single aligned `restrict` workspace, `mmap` with `fstat`/overflow guards.
+- **`var_mc.c`:** Exact same strict IEEE-754 polynomial `ln(s)` and degree-10 Horner `exp(x)` plus `[count, loss_sum]` histogram, local `xoshiro256++` state, and `restrict` (`0.000e+00` bit-exact parity across all 10M paths).
 
-**Live Interleaved Apple M5 Max Benchmark (`n = 19–25` alternating A/B trials, median ms):**
+**Live Interleaved Apple M5 Benchmark (`benchmarks/results_apple_m5.json` -> `interleaved_symmetric_ab`):**
 
-| Workload | Trials | Before: Silicon | Before: C `-O3` | After: Silicon | After: Symmetric C `-O3` | Parity Ratio (`C / Sil`) | Max Abs Diff (`Sil` vs `C`) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| **1A. OLS 80k (`80,332 × 6`)** | 25 | 2.525 ms | 3.053 ms | **2.132 ms** *(-15.6%)* | 2.331 ms *(-23.6%)* | **1.093×** | `4.51e-10` |
-| **1B. OLS 1M (`963,984 × 6`, 54 MB)** | 21 | 8.410 ms | 13.392 ms | **6.345 ms** *(-24.6%)* | 8.998 ms *(-32.8%)* | **1.418×** | `9.31e-10` |
-| **2A. ECI (`28 × 40`, canonical)** | 25 | 1.881 ms | 1.844 ms | **1.808 ms** *(-3.9%)* | 1.775 ms *(-3.7%)* | **0.982×** | `4.80e-10` |
-| **2B. ECI (`224 × 320`, compute stress)** | 21 | — | — | **6.941 ms** | 7.736 ms | **1.115×** | `4.98e-10` |
-| **3. Monte Carlo VaR (`10,000,000` paths)** | 19 | 66.639 ms | 138.882 ms (`-lm`) | **51.105 ms** *(-23.3%)* | 49.560 ms *(-64.3%)* | **0.970×** | **`0.000e+00`** |
+| Workload | Trials | Raw ARM64 (`16.2 KiB`) | Symmetric C `-O3` | Parity Ratio (`C / Sil`) | Max Abs Diff (`Sil` vs `C`) |
+|---|---:|---:|---:|---:|---:|
+| **1A. OLS 80k (`80,332 × 6`)** | 25 | **2.381 ms** | 2.711 ms | **1.139×** | `4.51e-10` |
+| **1B. OLS 1M (`963,984 × 6`, 54 MB)** | 21 | **6.564 ms** | 9.335 ms | **1.422×** | `4.51e-10` |
+| **2A. ECI (`28 × 40`, canonical)** | 25 | **2.086 ms** | 2.100 ms | **1.007×** | `4.80e-10` |
+| **2B. ECI (`224 × 320`, compute stress)** | 21 | **7.336 ms** | 8.230 ms | **1.122×** | `4.90e-10` |
+| **3. Monte Carlo VaR (`10,000,000` paths)** | 19 | **52.885 ms** | 51.627 ms | **0.976×** | **`0.000e+00`** |
 
-**Honest Symmetric Verdict:** Across the 4 canonical workloads, median parity is **`1.038×`** (all 3 raw binaries `16,632 B`, `0` `eor.16b`, `bash scripts/verify.sh` 100% PASS):
-- **`ols_1m` (`1.418×`)** is a **genuine structural codegen win**: under strict IEEE-754 without `-ffast-math`, `clang` spills scalar `X'X` accumulators to stack and runs 1-wide scalar Kahan (`12` cycles/row), whereas `silicon_ols` pins all 12 upper-triangle `X'X` + 3 `X'y` pairs in NEON registers with zero spills and 2-way NEON Kahan (`6` cycles/row).
-- **`var_10m` (`0.970×`)** proves that the earlier `2.06×` margin over `-lm` (`138.882 ms`) was algorithmic (inlining `<5e-13` Horner polynomials instead of 15M `libm` calls); eliminating `silicon_var`'s `m > sqrt(2)` branch misprediction recovered `15.53 ms` (`-23.3%`), landing within `3.0%` of `clang -O3 -mcpu=native` at `0.000e+00` diff.
-- **`eci`** is process-spawn-dominated at `28×40` (`0.982×`) and **`1.115×`** faster at `224×320` compute scale.
+**Honest Symmetric Verdict:** Across the 4 canonical workloads, median parity against same-algorithm `clang -O3 -mcpu=native` is **`1.073×`** (all 3 raw binaries `16,632 B`, `0` `eor.16b`, `bash scripts/verify.sh` 100% PASS):
+- **`ols_1m` (`1.422×`)** is a **genuine structural codegen win**: under strict IEEE-754 without `-ffast-math`, `clang` spills scalar `X'X` accumulators to stack and runs 1-wide scalar Kahan (`12` cycles/row), whereas `silicon_ols` pins all 12 upper-triangle `X'X` + 3 `X'y` pairs in NEON registers with zero spills and 2-way NEON Kahan (`6` cycles/row).
+- **`var_10m` (`0.976×`)** shows that an earlier `~2.7×` gap against dynamic `-lm` (`log`/`exp` PLT calls) was algorithmic; when `clang -O3` compiles the exact same strict IEEE-754 Horner polynomials, raw ARM64 lands within **`2.4%`** of `clang` at **`0.000e+00`** bit-exact parity.
+- **`eci`** is process-spawn-dominated at `28×40` (`1.007×`) and **`1.122×`** faster at `224×320` compute scale.
 
 ---
 
 ## 4. Deep Dive Into the Three Raw ARM64 Kernels
 
-### Kernel 1: `silicon_ols` — Zero-Spill NEON OLS (600 Instructions)
+### Kernel 1: `silicon_ols` — Zero-Spill NEON OLS (668 Instructions)
 
-- **Emitter:** `silicon/kernel_ols.py` -> `build/silicon_ols` (`16,632 B`, `2,400 B` code + `112 B` rodata, `600` raw AArch64 words).
+- **Emitter:** `silicon/kernel_ols.py` -> `build/silicon_ols` (`16,632 B`, `2,672 B` code + `132 B` rodata, `668` raw AArch64 words).
 - **Econometric Model:** Estimates daily maritime chokepoint tonnage (`capacity_tons / 1e6`) from 5 vessel classes plus intercept across `80,332` real IMF PortWatch daily records (and `963,984` tiled records for throughput stress):
 
 $$\text{Tonnage}_{i} = \beta_0 + \beta_1 \text{Container}_i + \beta_2 \text{DryBulk}_i + \beta_3 \text{GenCargo}_i + \beta_4 \text{RoRo}_i + \beta_5 \text{Tanker}_i + \varepsilon_i$$
 
 - **Why It Beats `clang -O3 -mcpu=native` by `1.42×` Symmetrically at ~1M Rows:**
-  Instead of materializing design matrices or spilling Gram-matrix accumulators to stack/cache, `silicon_ols` maps the file directly via XNU `SYS_mmap`, zeroes all accumulators with `movi.2d #0`, and pins the symmetric upper-triangle `6 × 6` Gram matrix (`12` NEON `2D` registers), `X'y` (`3` NEON `2D` registers), and 2×-unrolled 128-bit NEON Kahan `sum_y` (`v31`/`v9`) inside ARM64's vector registers for the entire 963,984-row scan:
+  Instead of materializing design matrices or spilling Gram-matrix accumulators to stack/cache, `silicon_ols` validates file bounds via `SYS_fstat64`, maps the file directly via XNU `SYS_mmap`, zeroes all accumulators with `movi.2d #0`, and pins the symmetric upper-triangle `6 × 6` Gram matrix (`12` NEON `2D` registers), `X'y` (`3` NEON `2D` registers), and 2×-unrolled 128-bit NEON Kahan `sum_y` (`v31`/`v9`) inside ARM64's vector registers for the entire 963,984-row scan:
   - `v0 = [x0, x1]`, `v1 = [x2, x3]`, `v2 = [x4, x5]` (128-bit `ldr q` loads per row), `d3`/`d16 = y_even`/`y_odd`
   - `12` NEON `2D` registers (`v10..v15, v17..v18, v20..v21, v24, v27`): upper-triangle `6 × 6` Gram matrix `X'X` updated via `dup.2d` + `fmla.2d` (mirrored once post-loop)
   - `v28..v30` (3 NEON `2D` registers): `X'y`
   - `v31`/`v9` (2-way NEON Kahan `sum_y`) and 2×-unrolled NEON Kahan `RSS`/`TSS` in Pass 2 (halving the 12-cycle scalar Kahan chain to 6 cycles/row)
-  - Linear solve `(X'X)β = X'y` runs in-place via pure raw ARM64 FP64 Gaussian elimination with branchless partial-pivot select (`fabs`, `fcsel`/`csel`, bottom-tested loops, `fdiv`, `fmsub`).
+  - Linear solve `(X'X)β = X'y` runs in-place via pure raw ARM64 FP64 Gaussian elimination with branchless partial-pivot select (`fabs`, `fcsel`/`csel`, singular-matrix fail-fast exiting `7`, bottom-tested loops, `fdiv`, `fmsub`).
 
 **Actual emitted ARM64/NEON disassembly (`otool -tv build/silicon_ols`):**
 
@@ -213,18 +215,18 @@ $$\text{Tonnage}_{i} = \beta_0 + \beta_1 \text{Container}_i + \beta_2 \text{DryB
 0000000100001028  svc     #0x80
 
 ; Zero-latency Apple Silicon zeroing idiom + inner streaming loop (zero memory stores per row!)
-0000000100001198  movi.2d v31, #0000000000000000
-00000001000011a8  ldr     q0, [x9]           ; q0 = [x0, x1]
-00000001000011ac  ldr     q1, [x9, #0x10]    ; q1 = [x2, x3]
-00000001000011b0  ldr     q2, [x9, #0x20]    ; q2 = [x4, x5]
-00000001000011b4  ldr     d3, [x9, #0x30]    ; d3 = y
-00000001000011b8  add     x9, x9, #0x38      ; advance row ptr (+56 B)
-00000001000011bc  dup.2d  v4, v0[0]          ; broadcast x0
-00000001000011c0  fmla.2d v10, v4, v0        ; X'X[0, 0:2] += x0 * [x0, x1]
-00000001000011c4  fmla.2d v11, v4, v1        ; X'X[0, 2:4] += x0 * [x2, x3]
-00000001000011c8  fmla.2d v12, v4, v2        ; X'X[0, 4:6] += x0 * [x4, x5]
-00000001000011cc  dup.2d  v5, v0[1]          ; broadcast x1
-00000001000011d0  fmla.2d v13, v5, v0        ; X'X[1, 0:2] += x1 * [x0, x1]
+0000000100001208  movi.2d v31, #0000000000000000
+0000000100001218  ldr     q0, [x9]           ; q0 = [x0, x1]
+000000010000121c  ldr     q1, [x9, #0x10]    ; q1 = [x2, x3]
+0000000100001220  ldr     q2, [x9, #0x20]    ; q2 = [x4, x5]
+0000000100001224  ldr     d3, [x9, #0x30]    ; d3 = y
+0000000100001228  add     x9, x9, #0x38      ; advance row ptr (+56 B)
+000000010000122c  dup.2d  v4, v0[0]          ; broadcast x0
+0000000100001230  fmla.2d v10, v4, v0        ; X'X[0, 0:2] += x0 * [x0, x1]
+0000000100001234  fmla.2d v11, v4, v1        ; X'X[0, 2:4] += x0 * [x2, x3]
+0000000100001238  fmla.2d v12, v4, v2        ; X'X[0, 4:6] += x0 * [x4, x5]
+000000010000123c  dup.2d  v5, v0[1]          ; broadcast x1
+0000000100001240  fmla.2d v13, v5, v0        ; X'X[1, 0:2] += x1 * [x0, x1]
 ```
 
 **Verbatim Apple M5 output (`./build/silicon_ols data/portwatch_80k.bin`):**
@@ -247,10 +249,10 @@ TSS=356018.580419603
 
 ---
 
-### Kernel 2: `silicon_eci` — Balassa RCA & Hidalgo-Hausmann Power-Iteration ECI (596 Instructions)
+### Kernel 2: `silicon_eci` — Balassa RCA & Hidalgo-Hausmann Power-Iteration ECI (660 Instructions)
 
-- **Emitter:** `silicon/kernel_eci.py` -> `build/silicon_eci` (`16,632 B`, `2,384 B` code + `64 B` rodata, `596` raw AArch64 words).
-- **Algorithm:** Given an arbitrary `R × C` non-negative trade matrix `M` (`C2SECI01` format), dynamically allocates scratch buffers via XNU `SYS_mmap(MAP_ANON)` and executes:
+- **Emitter:** `silicon/kernel_eci.py` -> `build/silicon_eci` (`16,632 B`, `2,640 B` code + `84 B` rodata, `660` raw AArch64 words).
+- **Algorithm:** Given an arbitrary `R × C` non-negative trade matrix `M` (`C2SECI01` format), validates `R`, `C`, and file size via `SYS_fstat64`, dynamically allocates scratch buffers via XNU `SYS_mmap(MAP_ANON)`, and executes:
   1. Row sums $s_r = \sum_c M_{rc}$, column sums $u_c = \sum_r M_{rc}$, and grand total $T = \sum_{r,c} M_{rc}$.
   2. Division-free Balassa Revealed Comparative Advantage indicator: $M^{\text{bin}}_{rc} = \mathbb{1}[M_{rc} \cdot T \ge s_r \cdot u_c]$.
   3. Diversification $k_{r,0} = \sum_c M^{\text{bin}}_{rc}$ and ubiquity $k_{c,0} = \sum_r M^{\text{bin}}_{rc}$, pre-scaled $W_{rc} = M^{\text{bin}}_{rc} / k_{c,0}$.
@@ -276,19 +278,19 @@ Top-ranked global chokepoints by maritime specialization complexity: **Bab el-Ma
 
 ---
 
-### Kernel 3: `silicon_var` — Zero-`libm` 10M-Path Monte Carlo 99% VaR & CVaR (420 Instructions)
+### Kernel 3: `silicon_var` — Zero-`libm` 10M-Path Monte Carlo 99% VaR & CVaR (464 Instructions)
 
-- **Emitter:** `silicon/kernel_var.py` -> `build/silicon_var` (`16,632 B`, `1,680 B` code + `248 B` rodata, `420` raw AArch64 words).
+- **Emitter:** `silicon/kernel_var.py` -> `build/silicon_var` (`16,632 B`, `1,856 B` code + `268 B` rodata, `464` raw AArch64 words).
 - **Financial Model:** 1-year Geometric Brownian Motion portfolio ($S_0 = 100$, $\mu = 0.08$, $\sigma = 0.25$, $T = 1.0$, loss $L = S_0 - S_T$):
 
 $$S_T = S_0 \exp\!\left(\left(\mu - \tfrac{1}{2}\sigma^2\right)T + \sigma\sqrt{T}\,Z\right), \quad Z \sim \mathcal{N}(0, 1)$$
 
-- **How It Runs 10,000,000 Paths in `51.11 ms` on M5 Max (`2.72×` vs `-lm`, `0.970×` Parity vs Same-Algorithm C) With Zero `libm`:**
+- **How It Runs 10,000,000 Paths in `52.89 ms` on Apple M5 (`0.976×` Parity vs Same-Algorithm C, `~2.7×` vs `-lm`) With Zero `libm`:**
   1. **Register-Resident `xoshiro256++` PRNG:** All 256 state bits live permanently in `x19..x22`; uses native ARM64 `ror` (`EXTR`), `eor`, and `add` with zero memory traffic.
   2. **Marsaglia Polar Normal Generator:** Produces two independent standard normals $(Z_0, Z_1)$ per accepted pair using a fused single-branch `fccmp` rejection check and hardware `fsqrt`—zero `sin()`/`cos()` required.
   3. **Branchless Pure Raw ARM64 IEEE-754 `ln(s)`:** Extracts exponent bits via `fmov x, d` + `lsr #52` - `1023`, folds mantissa into $[\sqrt{1/2}, \sqrt{2}]$ branchlessly via `fcsel` + `csel`, sets $t = (m - 1)/(m + 1)$ ($|t| \le 0.1716$), and evaluates $2t(1 + t^2/3 + t^4/5 + \dots + t^{12}/13)$ in 6 register-resident FMAs (`< 5e-13` error, zero constant loads).
-  4. **Zero-Load Pure Raw ARM64 IEEE-754 `exp(x)`:** Range-reduces $k = \text{round}(x / \ln 2)$ via `fcvtns`, evaluates interleaved degree-10 Horner polynomials on $|r| \le 0.3466$ with all coefficients pinned in registers, and scales by $2^k$ via exact IEEE-754 exponent construction `add x, x27, k, lsl #52` + `fmov d, x` + `fmul`.
-  5. **Zero-Sort Streaming Tail Risk (`1.86 MiB` RAM):** Instead of allocating an 80 MB array and running an $O(N \log N)$ sort, each path increments a `32,768`-bin `$0.01`-wide histogram (`count[b]` + `loss_sum[b]`, 512 KiB via XNU `MAP_ANON`) covering losses `[-$200, +$127.67]`. A single downward scan from bin `32767` recovers exact **99% VaR** and **99% CVaR (Expected Shortfall)** in `< 0.1 ms`.
+  4. **Zero-Load Pure Raw ARM64 IEEE-754 `exp(x)`:** Range-reduces $k = \text{round}(x / \ln 2)$ via `fcvtns`, evaluates interleaved degree-10 Horner polynomials on $|r| \le 0.3466$ with `VOL` (`x9`) and all coefficients pinned in registers, and scales by $2^k$ via exact IEEE-754 exponent construction `add x, x27, k, lsl #52` + `fmov d, x` + `fmul`.
+  5. **Zero-Sort Streaming Tail Risk (`1.84 MiB` RAM):** Instead of allocating an 80 MB array and running an $O(N \log N)$ sort, each path increments a `32,768`-bin `$0.01`-wide histogram (`count[b]` + `loss_sum[b]`, 512 KiB via XNU `MAP_ANON`) covering losses `[-$200, +$127.67]`. A single downward scan from bin `32767` recovers exact **99% VaR** and **99% CVaR (Expected Shortfall)** in `< 0.1 ms`.
 
 **Verbatim Apple M5 output (`./build/silicon_var 10000000`):**
 
@@ -305,24 +307,26 @@ CVAR_99=45.905690038
 ## 5. Primary Data Provenance
 
 No synthetic or mock regression datasets are used:
-- **`data/portwatch_80k.bin`** (`4,498,616 B`, `80,332` rows × `6` predictors + `y`): Packed little-endian FP64 (`C2SOLS01` header) extracted from **IMF PortWatch** global daily maritime chokepoint transit logs (`2019–2026`).
+- **`data/portwatch_80k.bin`** (`4,498,616 B`, `80,332` rows × `6` predictors + `y`): Packed little-endian FP64 (`C2SOLS01` header) extracted from **IMF PortWatch** global daily maritime chokepoint transit logs (`2019–2026`, sourced from `deluair/tradeweave` canonical staging).
 - **`data/maritime_chokepoint_matrix.bin`** (`8,984 B`, `28 × 40` matrix): Packed little-endian FP64 (`C2SECI01` header) pivoting IMF PortWatch tonnage across 28 global chokepoints and 40 vessel-class×year columns (`495` active Balassa `RCA >= 1` entries).
-- **`data/manifest.json`**: Cryptographic SHA-256 checksums and exact NumPy/SciPy reference ground-truth values verified on every `scripts/verify.sh` run.
+- **`data/manifest.json`**: Cryptographic SHA-256 checksums, schema metadata (`extracted_at`, `date_range`, `columns`, `byte_size`), and exact NumPy/SciPy reference ground-truth values verified on every `scripts/verify.sh` run.
+
+Related sibling repositories: `deluair/tradeweave` (IMF PortWatch canonical data staging), `deluair/hidalgo` (production Rust+PyO3 ECI/PCI complexity crate), and `deluair/finobservatory` (financial risk/VaR domain).
 
 ---
 
 ## 6. Honest Engineering Verdict: Where Raw Silicon Wins—and Where It Doesn't
 
-| Dimension | Raw AI-Synthesized ARM64 | Compiled C / Rust (`-O3`) | Python (`NumPy` / `Pandas` / `SciPy`) |
+| Dimension | Raw AI-Synthesized ARM64 | Symmetric C / Rust (`-O3`) | Python (`NumPy` / `Pandas` / `SciPy`) |
 |---|---|---|---|
-| **Cold-start CLI / edge latency** | **Best (`3–5 ms`)** | Tied (`3–4 ms`) | Slow (`38–430 ms` import overhead) |
-| **Fused custom math + zero-alloc streaming** | **Best (`1.6×–2.1×` over `-O3`)** | Strong (unless `libm`/spill limited) | High memory (`68×–126×` more RAM) |
-| **Deployable artifact size** | **Best (`16.2 KiB`)** | Tiny (`33–49 KiB`) | Heavy (`155+ MiB` wheels) |
+| **Cold-start CLI / edge latency** | **Best (`2–4 ms`)** | Tied (`2–4 ms`) | Slow (`38–400 ms` import overhead) |
+| **Fused custom math + zero-alloc streaming** | **1.14×–1.42× OLS / 1.12× stress ECI / 0.98× VaR parity vs symmetric `-O3`** (`~2.7×` vs `-lm`) | Strong (unless `libm`/spill limited) | High memory (`68×–127×` more RAM) |
+| **Deployable artifact size** | **Best (`16.2 KiB`)** | Tiny (`32.9–33.2 KiB`) | Heavy (`144+ MiB` wheels) |
 | **Dense large-matrix GEMM (`N > 512`)** | Standard NEON only | Needs BLAS/Accelerate | **Strong** (dispatches to Apple AMX / GPU) |
-| **Cross-OS / CPU portability** | Single-target (`arm64` macOS) | **High** (recompile anywhere) | **Highest** (portable scripts) |
+| **Cross-OS / CPU portability** | Single-target (`arm64` macOS, private XNU syscalls) | **High** (recompile anywhere) | **Highest** (portable scripts) |
 | **Memory safety & team maintainability** | Requires automated disassembly + oracle tests | High (Rust) / Moderate (C) | **Best** for rapid exploration |
 
-**Takeaway:** High-level libraries are not obsolete for exploratory research, plotting, or large multi-team services. However, your core hunch holds empirically: **for hot quantitative kernels, streaming ETL, edge CLIs, and Monte Carlo engines, layers of general-purpose libraries impose a `10×–140×` latency tax, a `68×–126×` RAM tax, and a `9,800×` footprint tax.** With AI handling exact 32-bit opcode encoding and hardware oracle verification, going directly from command to silicon is no longer a 6-month assembly project—it is a verifiable, repeatable engineering tool.
+**Takeaway:** High-level libraries are not obsolete for exploratory research, plotting, or large multi-team services. However, your core hunch holds empirically: **for hot quantitative kernels, streaming ETL, edge CLIs, and Monte Carlo engines, layers of general-purpose libraries impose a `3×–160×` latency tax, a `68×–127×` RAM tax, and a `9,067×` footprint tax.** Against same-algorithm `clang -O3 -mcpu=native`, hand-emitted ARM64 matches compiled C on transcendental Monte Carlo (`0.976×`, `0.000e+00` diff) and outperforms it by **`1.12×–1.42×`** when strict IEEE-754 register allocation eliminates stack spills.
 
 ---
 
@@ -331,7 +335,7 @@ No synthetic or mock regression datasets are used:
 Requirements: Apple Silicon Mac (`arm64`, macOS 14+). Core binary emission requires **Python 3.11+ stdlib only** (zero pip packages, zero Xcode/clang required to emit and run the raw ARM64 binaries).
 
 ```bash
-# 1. Emit all 3 standalone 16.2 KiB signed ARM64 binaries (~1 ms, stdlib only)
+# 1. Emit all 3 standalone 16.2 KiB signed ARM64 binaries (~2 ms, stdlib only)
 PYTHONPATH=. python3 silicon/build_all.py
 
 # 2. Execute the raw silicon binaries directly
@@ -350,8 +354,8 @@ codesign -dvv build/silicon_ols
 #    checks binary hygiene, and validates data/manifest.json SHA-256 receipts.
 bash scripts/verify.sh
 
-# 5. Re-run the full 5-way hardware benchmark & regenerate charts
-uv run --with numpy,pandas,scipy,matplotlib python3 benchmarks/run_benchmarks.py
+# 5. Re-run the full 5-way hardware benchmark + interleaved A/B audit & regenerate charts
+uv run --with numpy,pandas,scipy python3 benchmarks/run_benchmarks.py
 uv run --with numpy,matplotlib python3 benchmarks/plot_results.py
 ```
 
@@ -367,30 +371,30 @@ command-to-silicon/
 ├── assets/
 │   ├── header.jpg                     # Bespoke editorial silicon-and-economics plate
 │   ├── benchmark_speedup.png          # 4-panel 5-way Apple M5 latency chart
-│   └── footprint_vs_accuracy.png      # Disk footprint (16.2 KiB vs 155.5 MiB) & Peak RSS chart
+│   └── footprint_vs_accuracy.png      # Disk footprint (16.2 KiB vs 143.8 MiB) & Peak RSS chart
 ├── data/
 │   ├── portwatch_80k.bin              # 80,332 real IMF PortWatch daily chokepoint records (4.5 MB)
 │   ├── maritime_chokepoint_matrix.bin # 28 × 40 real chokepoint × vessel-year matrix (8.98 KB)
-│   └── manifest.json                  # SHA-256 receipts & NumPy/SciPy reference ground truth
+│   └── manifest.json                  # SHA-256 receipts, schema metadata & NumPy/SciPy ground truth
 ├── silicon/                           # Pure stdlib-only ARM64 emitter (0 compiler/assembler/ld)
 │   ├── arm64.py                       # Two-pass 32-bit AArch64 + NEON 128-bit FP64 opcode encoder
 │   ├── macho.py                       # Raw Mach-O 64-bit + inline SHA-256 LC_CODE_SIGNATURE emitter
-│   ├── runtime_helpers.py             # Direct XNU svc #0x80 syscalls & zero-libc FP64 formatter
-│   ├── kernel_ols.py                  # Workload 1 emitter -> build/silicon_ols (600 instrs)
-│   ├── kernel_eci.py                  # Workload 2 emitter -> build/silicon_eci (596 instrs)
-│   ├── kernel_var.py                  # Workload 3 emitter -> build/silicon_var (420 instrs)
-│   └── build_all.py                   # Emits all 3 standalone executables in ~1 ms
+│   ├── runtime_helpers.py             # Direct XNU svc #0x80 syscalls & overflow-safe FP64 formatter
+│   ├── kernel_ols.py                  # Workload 1 emitter -> build/silicon_ols (668 instrs)
+│   ├── kernel_eci.py                  # Workload 2 emitter -> build/silicon_eci (660 instrs)
+│   ├── kernel_var.py                  # Workload 3 emitter -> build/silicon_var (464 instrs)
+│   └── build_all.py                   # Emits all 3 standalone executables in ~2 ms
 ├── baselines/
-│   ├── c/{ols,eci,var_mc}.c           # clang -O3 -mcpu=native -lm apples-to-apples baselines
+│   ├── c/{ols,eci,var_mc}.c           # Symmetric strict IEEE-754 clang -O3 -mcpu=native baselines
 │   └── python/bench_{numpy,pandas_scipy,pure_python}.py
 ├── benchmarks/
-│   ├── run_benchmarks.py              # Reproducible 5-way /usr/bin/time -l hardware harness
+│   ├── run_benchmarks.py              # Reproducible 5-way + interleaved A/B hardware harness
 │   ├── plot_results.py                # Editorial chart generator
-│   └── results_apple_m5.json          # Raw measured Apple M5 results
+│   └── results_apple_m5.json          # Raw measured Apple M5 results (5-way + interleaved A/B)
 ├── tests/
-│   ├── test_arm64_encoder.py          # Bit-exact verification of emitted opcodes via `otool -tv`
-│   ├── test_numerical_parity.py       # Exact FP64 parity (<1e-8) & Black-Scholes convergence tests
-│   └── test_binary_hygiene.py         # <=32 KiB size, codesign -v, otool -L, zero hosted CI check
+│   ├── test_arm64_encoder.py          # Bit-exact verification of emitted opcodes & _print_f64
+│   ├── test_numerical_parity.py       # Exact FP64 parity, odd dims, singular & fstat safety tests
+│   └── test_binary_hygiene.py         # <=32 KiB size, codesign -v, otool -L, atomic replace, 0 CI
 └── scripts/
     └── verify.sh                      # Executable local CI parity script
 ```

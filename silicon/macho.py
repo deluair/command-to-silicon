@@ -7,8 +7,10 @@ zero clang, zero as, zero ld, zero codesign, zero libc calls (direct XNU svc #0x
 from __future__ import annotations
 
 import hashlib
+import os
 import pathlib
 import struct
+import tempfile
 
 PAGE_SIZE_ARM64 = 0x4000  # 16 KiB Apple Silicon VM page
 CS_PAGE_SIZE = 4096  # 4 KiB CodeDirectory hash page
@@ -170,6 +172,7 @@ def emit_macho_arm64(
 
     # First pass to measure signature length
     sig_len = len(build_adhoc_codesig(b"\x00" * linkedit_file_off, text_seg_size, ident))
+    linkedit_vmsize = ((sig_len + PAGE_SIZE_ARM64 - 1) // PAGE_SIZE_ARM64) * PAGE_SIZE_ARM64
 
     cmds_list = [
         _seg64("__PAGEZERO", 0, 0x100000000, 0, 0, 0, 0),
@@ -180,7 +183,7 @@ def emit_macho_arm64(
         cmds_list.append(_seg64("__DATA", 0x100000000 + text_seg_size, data_vmsize, 0, 0, 3, 3, bss_sect))
     cmds_list.extend(
         [
-            _seg64("__LINKEDIT", linkedit_vmaddr, PAGE_SIZE_ARM64, linkedit_file_off, sig_len, 1, 1),
+            _seg64("__LINKEDIT", linkedit_vmaddr, linkedit_vmsize, linkedit_file_off, sig_len, 1, 1),
             _str_cmd(0xE, "/usr/lib/dyld"),
             _dylib_cmd("/usr/lib/libSystem.B.dylib"),
             struct.pack("<IIIIII", 0x32, 24, 1, 0x000E0000, 0x000E0000, 0),  # LC_BUILD_VERSION macOS 14.0
@@ -213,8 +216,17 @@ def emit_macho_arm64(
     sig = build_adhoc_codesig(bytes(img), text_seg_size, ident)
     full_bin = bytes(img) + sig
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(full_bin)
-    out_path.chmod(0o755)
+    # Atomic write + replace to avoid XNU vnode code-signature cache mismatch (SIGKILL)
+    fd, tmp_name = tempfile.mkstemp(dir=out_path.parent, prefix=f".{out_path.name}.", suffix=".tmp")
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(full_bin)
+        tmp_path.chmod(0o755)
+        os.replace(tmp_path, out_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     return {
         "binary": str(out_path),

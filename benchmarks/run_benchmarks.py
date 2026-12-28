@@ -1,7 +1,8 @@
-"""Honest 5-way Apple Silicon hardware benchmark: Raw ARM64 vs C -O3 vs NumPy vs Pandas/SciPy vs Pure Python.
+"""Honest 5-way Apple Silicon hardware benchmark + interleaved A/B symmetric Silicon-vs-C audit.
 
 Measures end-to-end process wall-clock latency (command -> silicon -> stdout),
-peak RSS memory (`/usr/bin/time -l`), disk footprint (bytes), and FP64 numerical accuracy.
+peak RSS memory (`/usr/bin/time -l`), disk footprint (bytes), and FP64 numerical accuracy,
+plus an alternating A/B interleaved Silicon-vs-C parity section (including 224x320 ECI stress).
 """
 
 from __future__ import annotations
@@ -36,9 +37,9 @@ def parse_kv(stdout: str) -> dict[str, float]:
 
 
 def bench_cmd(cmd: list[str], runs: int = 7, warmup: int = 1, env: dict | None = None) -> dict:
-    """Measure end-to-end wall-clock (ms) and peak RSS (KB) via `/usr/bin/time -l`."""
+    """Measure end-to-end wall-clock (ms) and peak RSS (MiB) via `/usr/bin/time -l`."""
     run_env = {**os.environ, **(env or {})}
-    # Warmup
+    last_out = ""
     for _ in range(warmup):
         r = subprocess.run(cmd, capture_output=True, text=True, env=run_env, check=True)
         last_out = r.stdout
@@ -69,6 +70,54 @@ def bench_cmd(cmd: list[str], runs: int = 7, warmup: int = 1, env: dict | None =
     }
 
 
+def bench_interleaved_ab(
+    sil_cmd: list[str],
+    c_cmd: list[str],
+    trials: int = 21,
+    warmup: int = 2,
+    compare_keys: list[str] | None = None,
+) -> dict:
+    """Alternating A/B Silicon-vs-C timing to cancel thermal/turbo drift."""
+    sil_out = ""
+    c_out = ""
+    for _ in range(warmup):
+        sil_out = subprocess.run(sil_cmd, capture_output=True, text=True, check=True).stdout
+        c_out = subprocess.run(c_cmd, capture_output=True, text=True, check=True).stdout
+
+    sil_ms: list[float] = []
+    c_ms: list[float] = []
+    for i in range(trials):
+        if i % 2 == 0:
+            t0 = time.perf_counter()
+            sil_out = subprocess.run(sil_cmd, capture_output=True, text=True, check=True).stdout
+            sil_ms.append((time.perf_counter() - t0) * 1000.0)
+            t0 = time.perf_counter()
+            c_out = subprocess.run(c_cmd, capture_output=True, text=True, check=True).stdout
+            c_ms.append((time.perf_counter() - t0) * 1000.0)
+        else:
+            t0 = time.perf_counter()
+            c_out = subprocess.run(c_cmd, capture_output=True, text=True, check=True).stdout
+            c_ms.append((time.perf_counter() - t0) * 1000.0)
+            t0 = time.perf_counter()
+            sil_out = subprocess.run(sil_cmd, capture_output=True, text=True, check=True).stdout
+            sil_ms.append((time.perf_counter() - t0) * 1000.0)
+
+    p_sil = parse_kv(sil_out)
+    p_c = parse_kv(c_out)
+    keys = compare_keys or [k for k in p_sil if k in p_c]
+    max_diff = max((abs(p_sil[k] - p_c[k]) for k in keys), default=0.0)
+
+    sil_med = statistics.median(sil_ms)
+    c_med = statistics.median(c_ms)
+    return {
+        "trials": trials,
+        "silicon_median_ms": round(sil_med, 3),
+        "c_o3_median_ms": round(c_med, 3),
+        "parity_ratio_c_over_sil": round(c_med / sil_med, 3),
+        "max_abs_diff_sil_vs_c": max_diff,
+    }
+
+
 def make_1m_ols_file(src_80k: pathlib.Path, dst_1m: pathlib.Path, reps: int = 12) -> int:
     raw = src_80k.read_bytes()
     magic = raw[:8]
@@ -83,8 +132,32 @@ def make_1m_ols_file(src_80k: pathlib.Path, dst_1m: pathlib.Path, reps: int = 12
     return total_rows
 
 
+def make_tiled_eci_file(
+    src_eci: pathlib.Path, dst_eci: pathlib.Path, tile_r: int = 8, tile_c: int = 8
+) -> tuple[int, int]:
+    """Tile the canonical 28x40 chokepoint matrix into a larger R*tile_r x C*tile_c stress matrix."""
+    import numpy as np
+
+    raw = src_eci.read_bytes()
+    magic, r, c = struct.unpack("<8sQQ", raw[:24])
+    assert magic == b"C2SECI01"
+    mat = np.frombuffer(raw[24:], dtype="<f8").reshape(r, c)
+    # Apply slight deterministic per-tile scaling so rows/cols remain distinct and well-conditioned
+    blocks = []
+    for tr in range(tile_r):
+        row_blocks = []
+        for tc in range(tile_c):
+            scale = 1.0 + 0.03 * tr + 0.017 * tc
+            row_blocks.append(mat * scale)
+        blocks.append(np.hstack(row_blocks))
+    tiled = np.vstack(blocks).astype("<f8")
+    nr, nc = tiled.shape
+    dst_eci.write_bytes(b"C2SECI01" + struct.pack("<QQ", nr, nc) + tiled.tobytes())
+    return nr, nc
+
+
 def python_packages_size_mb(pkg_names: list[str]) -> float:
-    """Measure actual on-disk size (MiB) of imported scientific packages + Python binary."""
+    """Measure actual on-disk size (MiB) of imported scientific packages + Python stdlib."""
     import importlib
     import sysconfig
 
@@ -105,7 +178,6 @@ def python_packages_size_mb(pkg_names: list[str]) -> float:
                     total += f.stat().st_size
                 except OSError:
                     pass
-    # Also include libpython / executable size
     stdlib_dir = pathlib.Path(sysconfig.get_path("stdlib"))
     if stdlib_dir.exists():
         for f in stdlib_dir.glob("*.py"):
@@ -126,10 +198,8 @@ def main() -> None:
     py_exe = sys.executable
     py_env = {"PYTHONPATH": str(ROOT)}
 
-    # Measure real on-disk footprint of numpy + pandas + scipy packages
     stack_mb = python_packages_size_mb(["numpy", "pandas", "scipy"])
 
-    # Measure binary sizes
     footprints = {
         "raw_arm64_ols_bytes": (BUILD / "silicon_ols").stat().st_size,
         "raw_arm64_eci_bytes": (BUILD / "silicon_eci").stat().st_size,
@@ -143,15 +213,16 @@ def main() -> None:
     ols_80k = str(DATA / "portwatch_80k.bin")
     eci_bin = str(DATA / "maritime_chokepoint_matrix.bin")
 
-    # Build temporary 963,984-row (~1M) tiled IMF PortWatch file in /tmp
     tmp_1m = pathlib.Path(tempfile.gettempdir()) / "c2s_portwatch_1m.bin"
+    tmp_eci_big = pathlib.Path(tempfile.gettempdir()) / "c2s_eci_224x320.bin"
     n_1m = make_1m_ols_file(DATA / "portwatch_80k.bin", tmp_1m, reps=12)
+    nr_big, nc_big = make_tiled_eci_file(DATA / "maritime_chokepoint_matrix.bin", tmp_eci_big, 8, 8)
 
     try:
         workloads: dict[str, dict] = {}
 
         # --- Workload 1A: Real IMF PortWatch OLS (80,332 rows x 6) ---
-        print("[1/4] Benchmarking OLS (80,332 real IMF PortWatch rows)...", flush=True)
+        print("[1/5] Benchmarking OLS (80,332 real IMF PortWatch rows)...", flush=True)
         w1a = {
             "raw_arm64": bench_cmd([str(BUILD / "silicon_ols"), ols_80k], runs=11),
             "c_o3": bench_cmd([str(BUILD / "c_ols"), ols_80k], runs=11),
@@ -169,7 +240,7 @@ def main() -> None:
                 env=py_env,
             ),
         }
-        for impl, res in w1a.items():
+        for res in w1a.values():
             p = res["parsed"]
             errs = [abs(p[f"BETA{i}"] - ref_ols["beta"][i]) for i in range(6)]
             errs.append(abs(p["R2"] - ref_ols["r2"]))
@@ -179,7 +250,7 @@ def main() -> None:
         workloads["ols_80k"] = {"rows": 80332, "results": w1a}
 
         # --- Workload 1B: 1M-Row Streaming OLS (963,984 rows x 6, 54 MB) ---
-        print(f"[2/4] Benchmarking OLS (~1M rows: {n_1m} rows, 54 MB)...", flush=True)
+        print(f"[2/5] Benchmarking OLS (~1M rows: {n_1m} rows, 54 MB)...", flush=True)
         w1b = {
             "raw_arm64": bench_cmd([str(BUILD / "silicon_ols"), str(tmp_1m)], runs=9),
             "c_o3": bench_cmd([str(BUILD / "c_ols"), str(tmp_1m)], runs=9),
@@ -199,7 +270,7 @@ def main() -> None:
                 env=py_env,
             ),
         }
-        for impl, res in w1b.items():
+        for res in w1b.values():
             p = res["parsed"]
             errs = [abs(p[f"BETA{i}"] - ref_ols["beta"][i]) for i in range(6)]
             errs.append(abs(p["R2"] - ref_ols["r2"]))
@@ -208,7 +279,7 @@ def main() -> None:
         workloads["ols_1m"] = {"rows": n_1m, "results": w1b}
 
         # --- Workload 2: Balassa RCA + 80-iter Hidalgo-Hausmann ECI (28 x 40) ---
-        print("[3/4] Benchmarking ECI/RCA (28 global chokepoints x 40 vessel-years)...", flush=True)
+        print("[3/5] Benchmarking ECI/RCA (28 global chokepoints x 40 vessel-years)...", flush=True)
         w2 = {
             "raw_arm64": bench_cmd([str(BUILD / "silicon_eci"), eci_bin], runs=11),
             "c_o3": bench_cmd([str(BUILD / "c_eci"), eci_bin], runs=11),
@@ -226,7 +297,7 @@ def main() -> None:
                 env=py_env,
             ),
         }
-        for impl, res in w2.items():
+        for res in w2.values():
             p = res["parsed"]
             errs = [abs(p[f"ECI_{i}"] - ref_eci["eci_values"][i]) for i in range(28)]
             res["max_abs_err"] = max(errs)
@@ -235,9 +306,7 @@ def main() -> None:
         workloads["eci_chokepoints"] = {"shape": [28, 40], "results": w2}
 
         # --- Workload 3: 10,000,000-Path Monte Carlo 99% VaR / CVaR ---
-        print("[4/4] Benchmarking 10M-Path Monte Carlo 99% VaR/CVaR...", flush=True)
-        # Analytical Black-Scholes GBM truth: S0=100, mu=0.08, sigma=0.25, T=1.0
-        # E[S_T]=108.328706767, VaR_99=41.306251766, CVaR_99=45.916821541
+        print("[4/5] Benchmarking 10M-Path Monte Carlo 99% VaR/CVaR...", flush=True)
         w3 = {
             "raw_arm64": bench_cmd([str(BUILD / "silicon_var"), "10000000"], runs=7),
             "c_o3": bench_cmd([str(BUILD / "c_var"), "10000000"], runs=7),
@@ -250,7 +319,6 @@ def main() -> None:
                 env=py_env,
             ),
         }
-        # Pure Python timed on 200,000 paths (exact measured) + linear 50x scaling reported transparently
         py_200k = bench_cmd(
             [py_exe, str(ROOT / "baselines/python/bench_pure_python.py"), "var", "200000"], runs=3, env=py_env
         )
@@ -258,7 +326,7 @@ def main() -> None:
         py_200k["extrapolated_10m_ms"] = round(py_200k["median_ms"] * 50.0, 1)
         w3["pure_python_200k"] = py_200k
 
-        for impl, res in w3.items():
+        for res in w3.values():
             p = res["parsed"]
             res["mean_st"] = p.get("MEAN_ST")
             res["var_99"] = p.get("VAR_99")
@@ -274,10 +342,49 @@ def main() -> None:
             },
             "results": w3,
         }
+
+        # --- Section 5: Interleaved A/B Symmetric Silicon-vs-C Audit ---
+        print(
+            f"[5/5] Running interleaved A/B symmetric Silicon-vs-C audit (incl. {nr_big}x{nc_big} ECI)...",
+            flush=True,
+        )
+        ols_keys = [f"BETA{i}" for i in range(6)] + ["R2", "RMSE"]
+        interleaved_ab = {
+            "ols_80k": bench_interleaved_ab(
+                [str(BUILD / "silicon_ols"), ols_80k],
+                [str(BUILD / "c_ols"), ols_80k],
+                trials=25,
+                compare_keys=ols_keys,
+            ),
+            "ols_1m": bench_interleaved_ab(
+                [str(BUILD / "silicon_ols"), str(tmp_1m)],
+                [str(BUILD / "c_ols"), str(tmp_1m)],
+                trials=21,
+                compare_keys=ols_keys,
+            ),
+            "eci_28x40": bench_interleaved_ab(
+                [str(BUILD / "silicon_eci"), eci_bin],
+                [str(BUILD / "c_eci"), eci_bin],
+                trials=25,
+                compare_keys=[f"ECI_{i}" for i in range(28)],
+            ),
+            f"eci_{nr_big}x{nc_big}": bench_interleaved_ab(
+                [str(BUILD / "silicon_eci"), str(tmp_eci_big)],
+                [str(BUILD / "c_eci"), str(tmp_eci_big)],
+                trials=21,
+                compare_keys=[f"ECI_{i}" for i in range(nr_big)],
+            ),
+            "var_10m": bench_interleaved_ab(
+                [str(BUILD / "silicon_var"), "10000000"],
+                [str(BUILD / "c_var"), "10000000"],
+                trials=19,
+                compare_keys=["MEAN_ST", "STD_ST", "VAR_99", "CVAR_99"],
+            ),
+        }
     finally:
         tmp_1m.unlink(missing_ok=True)
+        tmp_eci_big.unlink(missing_ok=True)
 
-    # Compute honest speedup ratios vs Raw ARM64
     speedups = {}
     for wname, wdata in workloads.items():
         r = wdata["results"]
@@ -293,10 +400,20 @@ def main() -> None:
         "footprints": footprints,
         "workloads": workloads,
         "speedup_vs_raw_arm64": speedups,
+        "interleaved_symmetric_ab": interleaved_ab,
     }
-    OUT_JSON.write_text(json.dumps(report, indent=2))
+    OUT_JSON.write_text(json.dumps(report, indent=2) + "\n")
     print("\n=== BENCHMARK COMPLETE ===")
-    print(json.dumps({"footprints": footprints, "speedup_vs_raw_arm64": speedups}, indent=2))
+    print(
+        json.dumps(
+            {
+                "footprints": footprints,
+                "speedup_vs_raw_arm64": speedups,
+                "interleaved_symmetric_ab": interleaved_ab,
+            },
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

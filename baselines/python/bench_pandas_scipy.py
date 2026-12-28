@@ -89,7 +89,9 @@ def run_var(n_paths: int) -> None:
     vol = sigma * np.sqrt(t)
 
     rng = np.random.default_rng(42)
-    hist = np.zeros(HIST_BINS, dtype=np.int64)
+    hist_offset = 200.0
+    hist_counts = np.zeros(HIST_BINS, dtype=np.int64)
+    hist_loss_sum = np.zeros(HIST_BINS, dtype=np.float64)
     sum_st = 0.0
     sum_st2 = 0.0
     remaining = n_paths
@@ -101,9 +103,10 @@ def run_var(n_paths: int) -> None:
         sum_st += float(st.sum())
         sum_st2 += float((st * st).sum())
         loss = s0 - st.to_numpy()
-        bins = np.where(loss > 0.0, (loss * 100.0).astype(np.int64), 0)
+        bins = np.floor((loss + hist_offset) * 100.0).astype(np.int64)
         np.clip(bins, 0, HIST_BINS - 1, out=bins)
-        hist += np.bincount(bins, minlength=HIST_BINS)
+        hist_counts += np.bincount(bins, minlength=HIST_BINS)
+        hist_loss_sum += np.bincount(bins, weights=loss, minlength=HIST_BINS)
         remaining -= batch
 
     mean_st = sum_st / n_paths
@@ -113,21 +116,20 @@ def run_var(n_paths: int) -> None:
     tail_target = max(1, n_paths // 100)
     cum = 0
     tail_loss_sum = 0.0
-    var_99 = 0.0
+    var_99 = -hist_offset
     for b in range(HIST_BINS - 1, -1, -1):
-        cnt = int(hist[b])
+        cnt = int(hist_counts[b])
         if cnt == 0:
             continue
-        loss_val = b * 0.01
         if cum + cnt >= tail_target:
             take = tail_target - cum
-            tail_loss_sum += take * loss_val
-            var_99 = loss_val
+            tail_loss_sum += float(hist_loss_sum[b]) * (take / cnt)
+            var_99 = (b / 100.0) - hist_offset
             cum = tail_target
             break
-        tail_loss_sum += cnt * loss_val
+        tail_loss_sum += float(hist_loss_sum[b])
         cum += cnt
-    cvar_99 = tail_loss_sum / cum
+    cvar_99 = tail_loss_sum / tail_target
 
     print(f"N_PATHS={n_paths}")
     print(f"MEAN_ST={mean_st:.9f}")

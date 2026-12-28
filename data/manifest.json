@@ -1,10 +1,24 @@
 {
   "source": "IMF PortWatch Daily Chokepoint Transits (via TradeWeave canonical staging)",
+  "upstream_repo": "deluair/tradeweave",
+  "extracted_at": "2026-12-23",
+  "date_range": "2019-2026",
   "files": [
     {
       "file": "data/portwatch_80k.bin",
+      "format": "C2SOLS01",
+      "byte_size": 4498616,
       "rows": 80332,
       "cols": 6,
+      "columns": [
+        "intercept",
+        "container",
+        "dry_bulk",
+        "gen_cargo",
+        "ro_ro",
+        "tanker",
+        "tonnage_mtons"
+      ],
       "sha256": "fd4552d61c7f5809bec69faa4499116376e994708a884fa62616cd4be0622cfe",
       "reference_ols": {
         "beta": [
@@ -23,8 +37,12 @@
     },
     {
       "file": "data/maritime_chokepoint_matrix.bin",
+      "format": "C2SECI01",
+      "byte_size": 8984,
       "rows": 28,
       "cols": 40,
+      "row_axis": "28 global maritime chokepoints",
+      "col_axis": "40 vessel-class x year combinations",
       "chokepoints": [
         "Bab el-Mandeb Strait",
         "Balabac Strait",

@@ -5,14 +5,17 @@ directly from raw 32-bit AArch64 machine-code words (zero clang, zero as, zero l
 zero libc calls — direct XNU `svc #0x80` syscalls).
 
 Algorithm (6 regressors + y, 56 bytes/row `C2SOLS01` binary):
-  1. Direct XNU `open` + `read` (24-byte header) + `mmap(PROT_READ)` + `close`.
-  2. Pass 1: Fused NEON 128-bit FP64 SIMD (`ldr_q`, `dup_2d`, `fmla_2d`) accumulating
-     all 6x6 Gram matrix `X'X` (18 vector regs `v10..v27`), `X'y` (`v28..v30`), and
-     `sum_y` (`d31`) completely in hardware vector registers (zero loop spills).
-  3. 6x6 Gaussian elimination with partial pivoting (`fabs_d`, row swap, `fdiv_d`,
-     `fmsub_d`) and back-substitution in raw ARM64 FP64 -> `beta[0..5]`.
-  4. Pass 2: Fused NEON SIMD residuals (`fmul_2d`, `fmla_2d`, `faddp_d`, `fmadd_d`)
-     computing `RSS`, `TSS`, `R2`, and `RMSE`.
+  1. Direct XNU `open` + `read` (24-byte header) + `fstat64` size/overflow guard
+     + `mmap(PROT_READ)` + `close`.
+  2. Pass 1: Fused 2x-unrolled NEON 128-bit FP64 SIMD (`ldr_q`, `dup_2d_elem`, `fmla_2d`)
+     accumulating the symmetric upper-triangle 6x6 Gram matrix `X'X` (12 vector regs
+     `v10..v15, v17..v18, v20..v21, v24, v27`), `X'y` (`v28..v30`), and 2-way NEON Kahan
+     `sum_y` (`v31`/`v9`) completely in hardware vector registers (zero loop spills).
+  3. 6x6 Gaussian elimination with partial pivoting (`fabs_d`, branchless `fcsel`/`csel`,
+     zero-pivot singular-matrix guard exiting with code 7, `fdiv_d`, `fmsub_d`) and
+     back-substitution in raw ARM64 FP64 -> `beta[0..5]`.
+  4. Pass 2: Fused 2x-unrolled NEON SIMD residuals with 2-way Kahan `RSS`/`TSS`,
+     computing `R2` and `RMSE`.
   5. Raw `SYS_write` formatted output via `_print_u64` and `_print_f64`.
 """
 
@@ -29,7 +32,10 @@ from silicon.macho import emit_macho_arm64
 from silicon.runtime_helpers import (
     MAP_PRIVATE,
     PROT_READ,
+    STAT64_SIZE,
+    STAT64_ST_SIZE_OFF,
     SYS_CLOSE,
+    SYS_FSTAT64,
     SYS_MMAP,
     SYS_OPEN,
     SYS_READ,
@@ -52,11 +58,7 @@ OFF_RSS = 848  # 1 float64
 OFF_TSS = 856  # 1 float64
 
 MAGIC_C2SOLS01 = struct.unpack("<Q", b"C2SOLS01")[0]
-
-
-def _dup_2d_elem1(asm: Arm64Asm, vd: int, vn: int) -> None:
-    """Emit `DUP Vd.2D, Vn.D[1]` (broadcast lane 1 of Vn.2D into both FP64 lanes)."""
-    asm.emit(0x4E180400 | ((vn & 0x1F) << 5) | (vd & 0x1F))
+MAX_OLS_ROWS = 1 << 50  # prevents 24 + n_rows * 56 from overflowing 64-bit integers
 
 
 def _emit_io_setup(asm: Arm64Asm) -> None:
@@ -116,7 +118,7 @@ def _emit_io_setup(asm: Arm64Asm) -> None:
     asm.ldr(22, SP, 16)
     asm.add_imm(SP, SP, 32)
 
-    # Validate k_cols == 6 and n_rows > 0
+    # Validate k_cols == 6, 0 < n_rows <= MAX_OLS_ROWS
     asm.cmp_imm(22, 6)
     asm.b_cond("eq", "_k_ok")
     emit_exit(asm, 5)
@@ -124,11 +126,38 @@ def _emit_io_setup(asm: Arm64Asm) -> None:
     asm.cbnz(21, "_n_ok")
     emit_exit(asm, 5)
     asm.label("_n_ok")
+    asm.mov_imm64(9, MAX_OLS_ROWS)
+    asm.cmp(21, 9)
+    asm.b_cond("ls", "_n_bound_ok")
+    emit_exit(asm, 5)
+    asm.label("_n_bound_ok")
 
-    # map_len = 24 + n_rows * 56; SYS_mmap(NULL, map_len, PROT_READ, MAP_PRIVATE, fd, 0)
+    # map_len = 24 + n_rows * 56; validate file size via SYS_fstat64 before mmap
     asm.movz(9, 56)
     asm.mul(25, 21, 9)
     asm.add_imm(25, 25, 24)
+
+    asm.sub_imm(SP, SP, STAT64_SIZE)
+    asm.mov(0, 20)
+    asm.mov(1, SP)
+    asm.movz(16, SYS_FSTAT64)
+    asm.svc(0x80)
+    asm.b_cond("cc", "_fstat_ok")
+    asm.add_imm(SP, SP, STAT64_SIZE)
+    emit_exit(asm, 2)
+    asm.label("_fstat_ok")
+    asm.ldr(9, SP, STAT64_ST_SIZE_OFF)  # x9 = st_size
+    asm.add_imm(SP, SP, STAT64_SIZE)
+    asm.cmp_imm(9, 0)
+    asm.b_cond("ge", "_st_nonneg")
+    emit_exit(asm, 5)
+    asm.label("_st_nonneg")
+    asm.cmp(9, 25)
+    asm.b_cond("hs", "_st_size_ok")
+    emit_exit(asm, 5)
+    asm.label("_st_size_ok")
+
+    # SYS_mmap(NULL, map_len, PROT_READ, MAP_PRIVATE, fd, 0)
     asm.movz(0, 0)
     asm.mov(1, 25)
     asm.movz(2, PROT_READ)
@@ -179,7 +208,7 @@ def _emit_pass1_gram(asm: Arm64Asm) -> None:
         asm.fmla_2d(11, 4, 1)  # [02, 03]
         asm.fmla_2d(12, 4, 2)  # [04, 05]
 
-        _dup_2d_elem1(asm, 5, 0)  # x1
+        asm.dup_2d_elem1(5, 0)  # x1
         asm.fmla_2d(13, 5, 0)  # [10, 11]
         asm.fmla_2d(14, 5, 1)  # [12, 13]
         asm.fmla_2d(15, 5, 2)  # [14, 15]
@@ -188,14 +217,14 @@ def _emit_pass1_gram(asm: Arm64Asm) -> None:
         asm.fmla_2d(17, 4, 1)  # [22, 23]
         asm.fmla_2d(18, 4, 2)  # [24, 25]
 
-        _dup_2d_elem1(asm, 5, 1)  # x3
+        asm.dup_2d_elem1(5, 1)  # x3
         asm.fmla_2d(20, 5, 1)  # [32, 33]
         asm.fmla_2d(21, 5, 2)  # [34, 35]
 
         asm.dup_2d_elem0(4, 2)  # x4
         asm.fmla_2d(24, 4, 2)  # [44, 45]
 
-        _dup_2d_elem1(asm, 5, 2)  # x5
+        asm.dup_2d_elem1(5, 2)  # x5
         asm.fmla_2d(27, 5, 2)  # [54, 55]
 
         # X'y (v28..v30)
@@ -306,6 +335,12 @@ def _emit_gaussian_solve(asm: Arm64Asm) -> None:
     asm.cmp_imm(11, 6)
     asm.b_cond("lt", "_piv_loop")
     asm.label("_piv_done")
+
+    # Singular / NaN normal-matrix guard: require |pivot| > 0.0 (exit 7 otherwise)
+    asm.fcmp_d_zero(0)
+    asm.b_cond("gt", "_piv_nonzero")
+    emit_exit(asm, 7)
+    asm.label("_piv_nonzero")
 
     # 2. Swap row k and row piv if piv != k (bottom-tested 1-branch loop)
     asm.cmp(10, 9)

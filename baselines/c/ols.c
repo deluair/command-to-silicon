@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static inline void kahan_add(double *restrict sum, double *restrict comp, double val) {
@@ -36,14 +37,20 @@ int main(int argc, char **argv) {
     uint64_t k = 0;
     memcpy(&n_rows, hdr + 8, sizeof(uint64_t));
     memcpy(&k, hdr + 16, sizeof(uint64_t));
-    if (k != 6 || n_rows == 0) {
+    size_t stride = 7;
+    if (k != 6 || n_rows == 0 || n_rows > (1ULL << 50)) {
         fprintf(stderr, "Invalid C2SOLS01 dimensions\n");
         close(fd);
         return 3;
     }
 
-    size_t stride = 7;
     size_t map_len = 24 + (size_t)n_rows * stride * sizeof(double);
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 0 || (uint64_t)st.st_size < (uint64_t)map_len) {
+        fprintf(stderr, "Truncated C2SOLS01 file\n");
+        close(fd);
+        return 3;
+    }
     void *mapped = mmap(NULL, map_len, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (mapped == MAP_FAILED) {

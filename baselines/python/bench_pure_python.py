@@ -162,20 +162,23 @@ def run_var(n_paths: int) -> None:
         u = (res >> 11) * INV_2P53
         return 2.0 * u - 1.0
 
-    hist = [0] * HIST_BINS
+    hist_offset = 200.0
+    hist_counts = [0] * HIST_BINS
+    hist_loss_sum = [0.0] * HIST_BINS
     sum_st = 0.0
     sum_st2 = 0.0
     i = 0
     sqrt = math.sqrt
     log = math.log
     exp = math.exp
+    floor = math.floor
 
     while i < n_paths:
         while True:
             u1 = next_sym()
             u2 = next_sym()
             rad2 = u1 * u1 + u2 * u2
-            if 0.0 < rad2 < 1.0:
+            if 1e-300 < rad2 < 1.0:
                 break
         f = sqrt(-2.0 * log(rad2) / rad2)
 
@@ -183,10 +186,13 @@ def run_var(n_paths: int) -> None:
         sum_st += st1
         sum_st2 += st1 * st1
         loss1 = s0_price - st1
-        bin1 = int(loss1 * 100.0) if loss1 > 0.0 else 0
-        if bin1 >= HIST_BINS:
+        bin1 = floor((loss1 + hist_offset) * 100.0)
+        if bin1 < 0:
+            bin1 = 0
+        elif bin1 >= HIST_BINS:
             bin1 = HIST_BINS - 1
-        hist[bin1] += 1
+        hist_counts[bin1] += 1
+        hist_loss_sum[bin1] += loss1
         i += 1
 
         if i < n_paths:
@@ -194,10 +200,13 @@ def run_var(n_paths: int) -> None:
             sum_st += st2
             sum_st2 += st2 * st2
             loss2 = s0_price - st2
-            bin2 = int(loss2 * 100.0) if loss2 > 0.0 else 0
-            if bin2 >= HIST_BINS:
+            bin2 = floor((loss2 + hist_offset) * 100.0)
+            if bin2 < 0:
+                bin2 = 0
+            elif bin2 >= HIST_BINS:
                 bin2 = HIST_BINS - 1
-            hist[bin2] += 1
+            hist_counts[bin2] += 1
+            hist_loss_sum[bin2] += loss2
             i += 1
 
     mean_st = sum_st / n_paths
@@ -207,21 +216,20 @@ def run_var(n_paths: int) -> None:
     tail_target = max(1, n_paths // 100)
     cum = 0
     tail_loss_sum = 0.0
-    var_99 = 0.0
+    var_99 = -hist_offset
     for b in range(HIST_BINS - 1, -1, -1):
-        cnt = hist[b]
+        cnt = hist_counts[b]
         if cnt == 0:
             continue
-        loss_val = b * 0.01
         if cum + cnt >= tail_target:
             take = tail_target - cum
-            tail_loss_sum += take * loss_val
-            var_99 = loss_val
+            tail_loss_sum += hist_loss_sum[b] * (take / cnt)
+            var_99 = (b / 100.0) - hist_offset
             cum = tail_target
             break
-        tail_loss_sum += cnt * loss_val
+        tail_loss_sum += hist_loss_sum[b]
         cum += cnt
-    cvar_99 = tail_loss_sum / cum
+    cvar_99 = tail_loss_sum / tail_target
 
     print(f"N_PATHS={n_paths}")
     print(f"MEAN_ST={mean_st:.9f}")

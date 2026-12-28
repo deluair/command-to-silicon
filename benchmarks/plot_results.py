@@ -55,7 +55,7 @@ def main() -> None:
         ("var_10m", "3. 10,000,000-Path Monte Carlo 99% VaR & CVaR"),
     ]
     labels_map = [
-        ("raw_arm64", "Raw ARM64\n(16.6 KB)", TEAL),
+        ("raw_arm64", "Raw ARM64\n(16.2 KiB)", TEAL),
         ("c_o3", "C (-O3)\n(clang)", SLATE),
         ("python_numpy", "Python +\nNumPy", GOLD),
         ("python_pandas_scipy", "Python +\nPandas/SciPy", CORAL),
@@ -123,10 +123,10 @@ def main() -> None:
     fp = data["footprints"]
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.5, 4.8), dpi=160)
 
-    # Panel A: Disk footprint (log scale KB)
+    # Panel A: Disk footprint (log scale KiB)
     fp_names = [
         "Raw ARM64\n(OLS / ECI / VaR)",
-        "C -O3 Binary\n(clang + libm)",
+        "C -O3 Binary\n(clang symmetric)",
         "Python Scientific Stack\n(NumPy+Pandas+SciPy)",
     ]
     fp_kb = [
@@ -156,7 +156,7 @@ def main() -> None:
 
     # Panel B: Peak RSS RAM on 10M-path Monte Carlo VaR
     var_res = w["var_10m"]["results"]
-    rss_names = ["Raw ARM64\n(16.6 KB)", "C -O3\n(clang)", "Python +\nNumPy", "Python +\nPandas/SciPy"]
+    rss_names = ["Raw ARM64\n(16.2 KiB)", "C -O3\n(clang)", "Python +\nNumPy", "Python +\nPandas/SciPy"]
     rss_vals = [
         var_res["raw_arm64"]["peak_rss_mb"] or 0.0,
         var_res["c_o3"]["peak_rss_mb"] or 0.0,

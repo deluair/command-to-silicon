@@ -2,7 +2,12 @@
 
 All OS interaction uses direct XNU kernel traps (`svc #0x80`):
   - SYS_exit (1), SYS_read (3), SYS_write (4), SYS_open (5), SYS_close (6),
-    SYS_munmap (73), SYS_mmap (197)
+    SYS_mmap (197), SYS_fstat64 (339)
+
+Portability note: Raw BSD syscall numbers via `svc #0x80` are private, unsupported
+Apple XNU ABI (Apple officially supports only `libSystem.B.dylib` wrappers). This is
+intentional for a zero-`libc` bare-silicon experiment and is not guaranteed stable
+across future macOS major releases.
 """
 
 from __future__ import annotations
@@ -15,8 +20,12 @@ SYS_READ = 3
 SYS_WRITE = 4
 SYS_OPEN = 5
 SYS_CLOSE = 6
-SYS_MUNMAP = 73
 SYS_MMAP = 197
+SYS_FSTAT64 = 339  # struct stat (144 B); st_size is int64 at byte offset 96
+
+# macOS arm64 struct stat layout for SYS_fstat64
+STAT64_SIZE = 144
+STAT64_ST_SIZE_OFF = 96
 
 # mmap flags on macOS arm64
 PROT_READ = 1
@@ -59,60 +68,38 @@ def emit_mmap_anon(asm: Arm64Asm, size_reg: int, dst_reg: int) -> None:
         asm.mov(dst_reg, 0)
 
 
-def emit_open_and_mmap_ro(asm: Arm64Asm, path_ptr_reg: int, map_len: int, dst_ptr_reg: int) -> None:
-    """Open file O_RDONLY and map `map_len` bytes read-only via raw XNU open + mmap.
-
-    Clobbers x0-x5, x16, x17. On failure exits with code 2.
-    """
-    if path_ptr_reg != 0:
-        asm.mov(0, path_ptr_reg)
-    asm.movz(1, 0)  # O_RDONLY
-    asm.movz(2, 0)  # mode = 0
-    asm.movz(16, SYS_OPEN)
-    asm.svc(0x80)
-    # macOS carry flag indicates syscall error
-    ok_lbl = f"_open_ok_{asm.pc_offset}"
-    asm.b_cond("cc", ok_lbl)
-    emit_exit(asm, 2)
-    asm.label(ok_lbl)
-    asm.mov(17, 0)  # save fd in x17
-
-    asm.movz(0, 0)  # addr = NULL
-    asm.mov_imm64(1, map_len)  # len
-    asm.movz(2, PROT_READ)  # prot = PROT_READ
-    asm.movz(3, MAP_PRIVATE)  # flags = MAP_PRIVATE
-    asm.mov(4, 17)  # fd
-    asm.movz(5, 0)  # offset = 0
-    asm.movz(16, SYS_MMAP)
-    asm.svc(0x80)
-    mmap_ok = f"_mmap_ok_{asm.pc_offset}"
-    asm.b_cond("cc", mmap_ok)
-    emit_exit(asm, 3)
-    asm.label(mmap_ok)
-    if dst_ptr_reg != 0:
-        asm.mov(dst_ptr_reg, 0)
-    # Close fd (mapping stays valid)
-    asm.mov(0, 17)
-    asm.movz(16, SYS_CLOSE)
-    asm.svc(0x80)
-
-
 def emit_print_f64_subroutine(asm: Arm64Asm, fn_label: str = "_print_f64") -> None:
     """Emit standalone raw ARM64 subroutine printing D0 as `[-]INT.FFFFFFFFF` (9 decimals) to stdout.
 
-    Zero libc, zero snprintf! Uses pure ARM64 fcvtns + udiv/msub + SYS_write.
-    Preserves callee-saved registers x19-x28 and FP/LR; clobbers x0-x16, d0-d3.
+    Zero libc, zero snprintf! Splits `floor(|x|)` and fractional part separately so exact
+    decimal formatting covers `|x| < 1.8e19`, emits `nan` / `inf` / `-inf` for non-finite
+    or out-of-range values, and suppresses `-0.000000000` after rounding.
+    Preserves callee-saved registers x19-x28, d8-d15, FP/LR; clobbers x0-x16, d0-d3.
     """
     scale_lbl = f"{fn_label}_scale1e9"
     half_lbl = f"{fn_label}_half"
+    max_lbl = f"{fn_label}_max_u64"
+    nan_lbl = f"{fn_label}_str_nan"
+    inf_lbl = f"{fn_label}_str_inf"
+    ninf_lbl = f"{fn_label}_str_ninf"
+
     asm.add_f64_const(scale_lbl, 1_000_000_000.0)
     asm.add_f64_const(half_lbl, 0.5)
+    # 1.8e19 < 2^64 - 1, ensuring fcvtzu + carry never overflows uint64
+    asm.add_f64_const(max_lbl, 18_000_000_000_000_000_000.0)
+    asm.add_rodata(nan_lbl, b"nan", align=4)
+    asm.add_rodata(inf_lbl, b"inf", align=4)
+    asm.add_rodata(ninf_lbl, b"-inf", align=4)
 
     asm.label(fn_label)
     asm.stp_pre(FP, LR, SP, -16)
     asm.sub_imm(SP, SP, 64)  # 64-byte stack string buffer at SP
 
-    # Handle sign: if d0 < 0, set x9 = 1 and negate d0
+    # 1. NaN guard: fcmp d0, d0 sets V=1 (vs) iff d0 is NaN
+    asm.fcmp_d(0, 0)
+    asm.b_cond("vs", f"{fn_label}_nan")
+
+    # 2. Handle sign: if d0 < 0.0, set x9 = 1 and negate d0 (-0.0 compares equal to 0.0 -> ge)
     asm.movz(9, 0)
     asm.fcmp_d_zero(0)
     non_neg = f"{fn_label}_nonneg"
@@ -121,16 +108,35 @@ def emit_print_f64_subroutine(asm: Arm64Asm, fn_label: str = "_print_f64") -> No
     asm.fneg_d(0, 0)
     asm.label(non_neg)
 
-    # Scaled integer = floor(d0 * 1e9 + 0.5)
+    # 3. Infinity / uint64 overflow guard (|d0| >= 1.8e19 -> print inf / -inf)
+    asm.ldr_d_lit(1, max_lbl)
+    asm.fcmp_d(0, 1)
+    asm.b_cond("ge", f"{fn_label}_inf")
+
+    # 4. Split integer part (x11 = trunc(|d0|)) and fractional part (d0 - (double)x11)
+    asm.fcvtzu_x_d(11, 0)  # x11 = uint64 integer part (exact up to 1.8e19)
+    asm.ucvtf_d_x(3, 11)  # d3 = (double)x11 (exact for all IEEE-754 doubles < 1.8e19)
+    asm.fsub_d(0, 0, 3)  # d0 = exact fractional part in [0.0, 1.0)
     asm.ldr_d_lit(1, scale_lbl)
     asm.ldr_d_lit(2, half_lbl)
-    asm.fmadd_d(0, 0, 1, 2)  # d0 = d0 * 1e9 + 0.5
-    asm.fcvtzs_x_d(10, 0)  # x10 = rounded scaled uint64
+    asm.fmadd_d(0, 0, 1, 2)  # d0 = frac * 1e9 + 0.5
+    asm.fcvtzu_x_d(12, 0)  # x12 = rounded fractional digits in [0, 1_000_000_000]
 
-    # Split into int_part (x11) and frac_part (x12) via udiv by 1_000_000_000
+    # Propagate carry if fractional part rounded up to 1_000_000_000
     asm.mov_imm64(13, 1_000_000_000)
-    asm.udiv(11, 10, 13)  # x11 = int_part
-    asm.msub(12, 11, 13, 10)  # x12 = frac_part (0..999999999)
+    asm.cmp(12, 13)
+    no_carry = f"{fn_label}_no_carry"
+    asm.b_cond("lt", no_carry)
+    asm.sub(12, 12, 13)
+    asm.add_imm(11, 11, 1)
+    asm.label(no_carry)
+
+    # Suppress "-0.000000000" when both integer and rounded fractional parts are zero
+    asm.orr_reg(6, 11, 12)
+    keep_sign = f"{fn_label}_keep_sign"
+    asm.cbnz(6, keep_sign)
+    asm.movz(9, 0)
+    asm.label(keep_sign)
 
     # Write backwards from SP + 63
     asm.add_imm(14, SP, 63)  # x14 = cursor (end of buffer)
@@ -180,7 +186,34 @@ def emit_print_f64_subroutine(asm: Arm64Asm, fn_label: str = "_print_f64") -> No
     asm.movz(0, 1)
     asm.movz(16, SYS_WRITE)
     asm.svc(0x80)
+    asm.b(f"{fn_label}_ret")
 
+    # Non-finite / overflow handlers
+    asm.label(f"{fn_label}_nan")
+    asm.movz(0, 1)
+    asm.adr(1, nan_lbl)
+    asm.movz(2, 3)
+    asm.movz(16, SYS_WRITE)
+    asm.svc(0x80)
+    asm.b(f"{fn_label}_ret")
+
+    asm.label(f"{fn_label}_inf")
+    asm.cbnz(9, f"{fn_label}_ninf")
+    asm.movz(0, 1)
+    asm.adr(1, inf_lbl)
+    asm.movz(2, 3)
+    asm.movz(16, SYS_WRITE)
+    asm.svc(0x80)
+    asm.b(f"{fn_label}_ret")
+
+    asm.label(f"{fn_label}_ninf")
+    asm.movz(0, 1)
+    asm.adr(1, ninf_lbl)
+    asm.movz(2, 4)
+    asm.movz(16, SYS_WRITE)
+    asm.svc(0x80)
+
+    asm.label(f"{fn_label}_ret")
     asm.add_imm(SP, SP, 64)
     asm.ldp_post(FP, LR, SP, 16)
     asm.ret()

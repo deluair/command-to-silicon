@@ -18,7 +18,10 @@ from silicon.macho import emit_macho_arm64
 from silicon.runtime_helpers import (
     MAP_PRIVATE,
     PROT_READ,
+    STAT64_SIZE,
+    STAT64_ST_SIZE_OFF,
     SYS_CLOSE,
+    SYS_FSTAT64,
     SYS_MMAP,
     SYS_OPEN,
     SYS_READ,
@@ -31,6 +34,7 @@ from silicon.runtime_helpers import (
 
 MAGIC_C2SECI01 = int.from_bytes(b"C2SECI01", "little")
 POWER_ITERATIONS = 80
+MAX_ECI_DIM = 1 << 24  # guarantees R*C, R*R, and workspace bytes cannot overflow 64-bit integers
 
 # Fixed 128-byte stack frame layout in main (SP stays constant across main):
 SLOT_ROW_SUM = 0
@@ -244,12 +248,44 @@ def build_eci_binary(out_path: pathlib.Path) -> dict:
     asm.cbnz(22, "c_ok")
     emit_exit(asm, 4)
     asm.label("c_ok")
+    asm.mov_imm64(9, MAX_ECI_DIM)
+    asm.cmp(21, 9)
+    asm.b_cond("ls", "r_bound_ok")
+    emit_exit(asm, 4)
+    asm.label("r_bound_ok")
+    asm.cmp(22, 9)
+    asm.b_cond("ls", "c_bound_ok")
+    emit_exit(asm, 4)
+    asm.label("c_bound_ok")
 
-    # map_len = 24 + R * C * 8 -> SYS_mmap(NULL, map_len, PROT_READ, MAP_PRIVATE, fd, 0)
-    asm.mul(1, 21, 22)
-    asm.lsl_imm(1, 1, 3)
-    asm.add_imm(1, 1, 24)
+    # map_len = 24 + R * C * 8; validate file size via SYS_fstat64 before mmap
+    asm.mul(26, 21, 22)
+    asm.lsl_imm(26, 26, 3)
+    asm.add_imm(26, 26, 24)
+
+    asm.sub_imm(SP, SP, STAT64_SIZE)
+    asm.mov(0, 20)
+    asm.mov(1, SP)
+    asm.movz(16, SYS_FSTAT64)
+    asm.svc(0x80)
+    asm.b_cond("cc", "fstat_ok")
+    asm.add_imm(SP, SP, STAT64_SIZE)
+    emit_exit(asm, 3)
+    asm.label("fstat_ok")
+    asm.ldr(9, SP, STAT64_ST_SIZE_OFF)  # x9 = st_size
+    asm.add_imm(SP, SP, STAT64_SIZE)
+    asm.cmp_imm(9, 0)
+    asm.b_cond("ge", "st_nonneg")
+    emit_exit(asm, 4)
+    asm.label("st_nonneg")
+    asm.cmp(9, 26)
+    asm.b_cond("hs", "st_size_ok")
+    emit_exit(asm, 4)
+    asm.label("st_size_ok")
+
+    # SYS_mmap(NULL, map_len, PROT_READ, MAP_PRIVATE, fd, 0)
     asm.movz(0, 0)
+    asm.mov(1, 26)
     asm.movz(2, PROT_READ)
     asm.movz(3, MAP_PRIVATE)
     asm.mov(4, 20)

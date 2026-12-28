@@ -38,6 +38,7 @@ VOL = SIGMA * math.sqrt(T)  # 0.25
 
 # Default simulation paths & streaming histogram geometry
 DEFAULT_N_PATHS = 10_000_000
+MAX_N_PATHS = 1_000_000_000_000_000  # 1e15 upper cap to guard CLI integer overflow
 HIST_BINS = 32_768  # 32,768 bins * 16 bytes = 512 KiB
 HIST_BYTES = HIST_BINS * 16  # [uint64 count, float64 loss_sum] per bin
 HIST_OFFSET = 200.0  # Loss range [-$200.00, +$127.67] at $0.01 width
@@ -131,24 +132,34 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
     asm.b_cond("lt", "cli_done")
 
     asm.ldr(2, 1, 8)  # x2 = argv[1]
-    asm.cbz(2, "cli_done")
+    asm.cbz(2, "cli_err")
+    asm.ldrb(4, 2, 0)
+    asm.cbz(4, "cli_err")  # reject empty string
     asm.movz(5, 0)  # accumulator = 0
     asm.movz(3, 10)  # radix = 10
+    asm.mov_imm64(6, MAX_N_PATHS // 10)  # overflow guard
 
     asm.label("cli_loop")
     asm.ldrb(4, 2, 0)
+    asm.cbz(4, "cli_end")
     asm.cmp_imm(4, 48)  # < '0'
-    asm.b_cond("lt", "cli_end")
+    asm.b_cond("lt", "cli_err")
     asm.cmp_imm(4, 57)  # > '9'
-    asm.b_cond("gt", "cli_end")
+    asm.b_cond("gt", "cli_err")
+    asm.cmp(5, 6)
+    asm.b_cond("hi", "cli_err")
     asm.sub_imm(4, 4, 48)
     asm.madd(5, 5, 3, 4)  # acc = acc * 10 + digit
     asm.add_imm(2, 2, 1)
     asm.b("cli_loop")
 
     asm.label("cli_end")
-    asm.cbz(5, "cli_done")  # ignore invalid/zero argument -> keep default
+    asm.cbz(5, "cli_err")  # reject zero paths (matching baselines/c/var_mc.c)
     asm.mov(23, 5)
+    asm.b("cli_done")
+
+    asm.label("cli_err")
+    emit_exit(asm, 1)
 
     asm.label("cli_done")
 
@@ -171,7 +182,8 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
     asm.mov_imm64(28, HIST_BINS - 1)  # 32767 max bin index
     asm.mov_imm64(10, 1000)  # exp k_int upper clamp
     asm.neg(11, 10)  # exp k_int lower clamp (-1000)
-    # Pin high-order exp Horner FP64 bit-patterns in integer regs x12..x15 (zero hot-loop loads!)
+    # Pin VOL and high-order exp Horner FP64 bit-patterns in integer regs x9, x12..x15 (zero hot-loop loads!)
+    asm.mov_imm64(9, struct.unpack("<Q", struct.pack("<d", VOL))[0])
     asm.mov_imm64(12, struct.unpack("<Q", struct.pack("<d", 1.0 / 3628800.0))[0])
     asm.mov_imm64(13, struct.unpack("<Q", struct.pack("<d", 1.0 / 362880.0))[0])
     asm.mov_imm64(14, struct.unpack("<Q", struct.pack("<d", 1.0 / 40320.0))[0])
@@ -266,7 +278,7 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
     asm.fsqrt_d(7, 7)
 
     # Two independent N(0,1) variates -> GBM log-returns x0 (d0), x1 (d1)
-    asm.fmov_d_imm8(8, 0x50)  # d8 = VOL = 0.25
+    asm.fmov_d_x(8, 9)  # d8 = VOL = SIGMA * sqrt(T) (pinned in x9, zero memory load)
     asm.fmul_d(0, 0, 7)  # z0 = u1 * factor
     asm.fmul_d(1, 1, 7)  # z1 = u2 * factor
     asm.fmadd_d(0, 0, 8, 17)  # x0 = drift + vol * z0
@@ -340,18 +352,18 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
 
     asm.label("sim_done")
 
-    # ---------------- 5. Compute MEAN_ST (d22) & STD_ST (d23) ----------------
-    asm.ucvtf_d_x(8, 23)  # d8 = (double)N_PATHS
-    asm.fdiv_d(22, 30, 8)  # d22 = mean_S = sum_S / N_PATHS
-    asm.fdiv_d(9, 31, 8)  # d9 = sum_S2 / N_PATHS
-    asm.fmsub_d(9, 22, 22, 9)  # d9 = var_S = E[S^2] - E[S]^2
-    asm.fcmp_d_zero(9)
+    # ---------------- 5. Compute MEAN_ST (d8) & STD_ST (d9) [AAPCS64 callee-saved] ----------------
+    asm.ucvtf_d_x(12, 23)  # d12 = (double)N_PATHS
+    asm.fdiv_d(8, 30, 12)  # d8 = mean_S = sum_S / N_PATHS
+    asm.fdiv_d(13, 31, 12)  # d13 = sum_S2 / N_PATHS
+    asm.fmsub_d(13, 8, 8, 13)  # d13 = var_S = E[S^2] - E[S]^2
+    asm.fcmp_d_zero(13)
     asm.b_cond("ge", "var_nonneg")
-    asm.fmov_d_x(9, XZR)
+    asm.fmov_d_x(13, XZR)
     asm.label("var_nonneg")
-    asm.fsqrt_d(23, 9)  # d23 = std_S = sqrt(var_S)
+    asm.fsqrt_d(9, 13)  # d9 = std_S = sqrt(var_S)
 
-    # ---------------- 6. Scan Histogram Downward for Exact 99% VaR (d24) & CVaR (d25) ----------------
+    # ---------------- 6. Scan Histogram Downward for Exact 99% VaR (d10) & CVaR (d11) ----------------
     # tail_target = max(1, N_PATHS // 100) -> x3
     asm.movz(4, 100)
     asm.udiv(3, 23, 4)
@@ -391,38 +403,38 @@ def build_var_binary(out_path: pathlib.Path) -> dict:
     asm.fmadd_d(4, 5, 6, 4)  # d4 = total_tail_loss_sum
 
     asm.label("scan_fallback")
-    # VAR_99 = (b / 100.0) - 200.0 -> d24  (d18 = 100.0, d19 = 200.0)
+    # VAR_99 = (b / 100.0) - 200.0 -> d10  (d18 = 100.0, d19 = 200.0)
     asm.ucvtf_d_x(6, 1)
     asm.fdiv_d(6, 6, 18)
-    asm.fsub_d(24, 6, 19)
+    asm.fsub_d(10, 6, 19)
 
-    # CVAR_99 = total_tail_loss_sum / tail_target -> d25
+    # CVAR_99 = total_tail_loss_sum / tail_target -> d11
     asm.ucvtf_d_x(7, 3)
-    asm.fdiv_d(25, 4, 7)
+    asm.fdiv_d(11, 4, 7)
 
-    # ---------------- 7. Print Parseable Results & Exit ----------------
+    # ---------------- 7. Print Parseable Results & Exit (d8..d11 callee-saved) ----------------
     emit_write_literal(asm, "lbl_npaths", b"N_PATHS=")
     asm.mov(0, 23)
     asm.bl("_print_u64")
     emit_print_newline(asm, "nl_1")
 
     emit_write_literal(asm, "lbl_mean", b"MEAN_ST=")
-    asm.fmov_d(0, 22)
+    asm.fmov_d(0, 8)
     asm.bl("_print_f64")
     emit_print_newline(asm, "nl_2")
 
     emit_write_literal(asm, "lbl_std", b"STD_ST=")
-    asm.fmov_d(0, 23)
+    asm.fmov_d(0, 9)
     asm.bl("_print_f64")
     emit_print_newline(asm, "nl_3")
 
     emit_write_literal(asm, "lbl_var", b"VAR_99=")
-    asm.fmov_d(0, 24)
+    asm.fmov_d(0, 10)
     asm.bl("_print_f64")
     emit_print_newline(asm, "nl_4")
 
     emit_write_literal(asm, "lbl_cvar", b"CVAR_99=")
-    asm.fmov_d(0, 25)
+    asm.fmov_d(0, 11)
     asm.bl("_print_f64")
     emit_print_newline(asm, "nl_5")
 

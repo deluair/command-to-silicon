@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -67,8 +68,15 @@ static inline double fast_exp_ieee(double x) {
 int main(int argc, char **argv) {
     uint64_t n_paths = 10000000ULL;
     if (argc >= 2) {
-        n_paths = strtoull(argv[1], NULL, 10);
-        if (n_paths == 0) {
+        const char *arg = argv[1];
+        if (arg[0] == '\0' || arg[0] < '0' || arg[0] > '9') {
+            fprintf(stderr, "Invalid n_paths\n");
+            return 1;
+        }
+        errno = 0;
+        char *end = NULL;
+        n_paths = strtoull(arg, &end, 10);
+        if (errno != 0 || end == arg || *end != '\0' || n_paths == 0 || n_paths > 1000000000000000ULL) {
             fprintf(stderr, "Invalid n_paths\n");
             return 1;
         }

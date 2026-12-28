@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static inline size_t align16(size_t n) {
@@ -33,7 +34,7 @@ int main(int argc, char **argv) {
     uint64_t C = 0;
     memcpy(&R, hdr + 8, sizeof(uint64_t));
     memcpy(&C, hdr + 16, sizeof(uint64_t));
-    if (R == 0 || C == 0) {
+    if (R == 0 || C == 0 || R > (1ULL << 24) || C > (1ULL << 24)) {
         fprintf(stderr, "Invalid C2SECI01 dimensions\n");
         close(fd);
         return 3;
@@ -42,6 +43,12 @@ int main(int argc, char **argv) {
     size_t rc = (size_t)R * (size_t)C;
     size_t rr = (size_t)R * (size_t)R;
     size_t map_len = 24 + rc * sizeof(double);
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 0 || (uint64_t)st.st_size < (uint64_t)map_len) {
+        fprintf(stderr, "Truncated C2SECI01 file\n");
+        close(fd);
+        return 3;
+    }
     void *mapped = mmap(NULL, map_len, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (mapped == MAP_FAILED) {
