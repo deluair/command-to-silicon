@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Keep Python assertions active even when the caller enables optimization.
+unset PYTHONOPTIMIZE
 # Local CI parity script for deluair/command-to-silicon (zero hosted GitHub Actions!)
 set -euo pipefail
 cd "$(dirname "$0")/.."
